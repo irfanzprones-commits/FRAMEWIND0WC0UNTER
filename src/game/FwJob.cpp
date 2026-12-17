@@ -1,0 +1,280 @@
+#include "FwJob.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <climits>
+#include <cstdio>
+
+#include "core/FileIO.hpp"   // writeResultFiles
+
+using namespace geode::prelude;
+
+namespace gdfwr::game {
+namespace {
+double nowMs() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+FwSettings readFwSettings() {
+    auto* m = Mod::get();
+    auto clampInt = [](int64_t v, int64_t lo, int64_t hi) { return int(std::clamp(v, lo, hi)); };
+    FwSettings s;
+    auto& o = s.engine;
+    o.search.scanRange = clampInt(m->getSettingValue<int64_t>("fw-scan-range"), 4, 30);
+    o.search.extendMax = std::max(o.search.scanRange, clampInt(m->getSettingValue<int64_t>("fw-extend-max"), 12, 120));
+    o.search.screenHorizon = clampInt(m->getSettingValue<int64_t>("fw-screen-ticks"), 120, 2400);
+    // which clicks move together (see analysis/Search.hpp): linked unless the user asked for the strict rule of 0.4.0
+    o.search.model = m->getSettingValue<std::string>("fw-window-model") == "strict" ? gdfwr::fw::WindowModel::Strict : gdfwr::fw::WindowModel::Linked;
+    o.tapRule = m->getSettingValue<bool>("fw-tap-rule");   // cube, ufo, ball, spider, swing: only presses are measured, each moving alone
+    o.waveRule = m->getSettingValue<bool>("fw-wave-rule"); // wave: the partner click moves by what keeps the height of the wave (analysis/Search.hpp)
+    auto h = m->getSettingValue<std::string>("fw-horizon");
+    o.search.horizon = h == "screen" ? gdfwr::fw::HorizonPolicy::Screen : h == "thorough" ? gdfwr::fw::HorizonPolicy::Thorough : gdfwr::fw::HorizonPolicy::ConfirmEdges;
+    o.canaryEvery = clampInt(m->getSettingValue<int64_t>("fw-canary-every"), 0, 500);
+    o.pruneDead = m->getSettingValue<bool>("fw-prune-dead");
+    o.maxTrials = uint64_t(std::max<int64_t>(0, m->getSettingValue<int64_t>("fw-max-trials")));
+    o.baseline.replays = clampInt(m->getSettingValue<int64_t>("fw-baseline-replays"), 2, 5);
+    s.realPlaybackRequired = m->getSettingValue<std::string>("fw-proof") != "self-consistent";
+    s.tracePlayback = m->getSettingValue<bool>("trace-playback");
+    s.acceptTransient = m->getSettingValue<bool>("fw-accept-transient");
+    o.baseline.requireRealPlayback = s.realPlaybackRequired;
+    return s;
+}
+
+FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings) : m_pl(pl), m_file(std::move(file)), m_set(std::move(settings)) {
+    m_lock = std::make_unique<GameLock>(pl);          // also closes the pause menu: a paused game does not run
+    m_sim = std::make_unique<RealEngineSimulator>(pl);
+    m_actions = gdfwr::makeActions(gdfwr::finalRunEvents(m_file.macro));
+    m_macroHash = gdfwr::computeMacroHash(m_file.macro);
+    auto inputs = gdfwr::inputsFromActions(m_actions);
+    m_inputs = inputs;
+
+    gdfwr::fw::EngineOptions opt = m_set.engine;
+    // a macro that ends while holding has a synthetic last release: it is replayed (the real playback applies it too) but it is not a window to measure
+    for (int p = 0; p < 2; p++) {
+        int last = -1;
+        for (size_t i = 0; i < m_actions.size(); i++) if ((m_actions[i].player & 1) == p) last = int(i);
+        if (last >= 0 && !m_actions[size_t(last)].press && m_actions[size_t(last)].synthetic) opt.skipSeqs.insert(m_actions[size_t(last)].seq);
+    }
+    // what is known about the original run: the tick at which the recorded run completed the level (a bound), and - the strongest evidence - the real playback
+    if (m_file.header.origin == gdfwr::Origin::Recorded && m_file.level.endTick > 0) opt.baseline.recordedEndTick = m_file.level.endTick;
+    // A replay that never reaches the end of the level must not run for ever: the recorded run completed at recordedEndTick (the replay ends no later, plus a
+    // second of slack); an import without that is given three minutes after its last input.
+    {
+        const long long lastInput = inputs.empty() ? 0 : inputs.back().tick;
+        const long long limit = opt.baseline.recordedEndTick > 0 ? (long long)opt.baseline.recordedEndTick + 240 : lastInput + 240LL * 180;
+        opt.baseline.hardLimitTick = int(std::min<long long>(limit, INT_MAX / 2));
+    }
+    const int64_t levelId = m_file.level.levelId;
+    const uint64_t macroHash = m_macroHash;
+    const bool trace = m_set.tracePlayback;
+    const bool acceptTransient = m_set.acceptTransient;
+    opt.baseline.original = [trace, macroHash, levelId, acceptTransient](gdfwr::fw::BaselineRecord const& b) {
+        if (!trace) return gdfwr::fw::OriginalCheck{};
+        return gdfwr::compareWithRealPlayback(b, &State::get().trace, macroHash, levelId, acceptTransient);
+    };
+
+    gdfwr::fw::ResultHeader h;
+    h.modVersion = GDFWR_VERSION;
+    h.levelName = m_file.level.name;
+    h.levelId = m_file.level.levelId;
+    h.levelHash = m_file.level.dataHash;
+    h.macroHash = m_file.macro.macroHash;
+    m_engine = std::make_unique<gdfwr::fw::Engine>(*m_sim, std::move(inputs), std::move(opt), std::move(h));
+}
+
+bool FwAnalysisJob::pump(double budgetMs) {
+    if (m_finished) return true;
+    const double until = nowMs() + std::max(1.0, budgetMs);
+    m_sim->setSliceDeadline(until);                   // a run that has used up this frame answers `pending` and goes on in the next one
+    for (;;) {
+        if (!m_engine->step()) { finalize(); return true; }
+        if (nowMs() >= until) return false;
+    }
+}
+
+void FwAnalysisJob::cancel() {
+    m_cancelled = true;
+    if (m_engine) m_engine->cancel();
+}
+
+float FwAnalysisJob::progress() const {
+    auto p = m_engine->progress();
+    const float frac = p.total ? std::min(1.f, float(p.done) / float(p.total)) : 0.f;
+    switch (p.phase) {
+        case gdfwr::fw::Phase::Baseline: return 0.05f * frac;
+        case gdfwr::fw::Phase::Dead: return 0.05f + 0.10f * frac;
+        case gdfwr::fw::Phase::Search: return 0.15f + 0.85f * frac;
+        case gdfwr::fw::Phase::Finished: return 1.f;
+    }
+    return 0.f;
+}
+
+std::string FwAnalysisJob::statusText() const {
+    auto p = m_engine->progress();
+    char b[200];
+    std::snprintf(b, sizeof b, "\n%llu runs of the game, %.1f million ticks simulated", (unsigned long long)p.trials, double(p.ticksSimulated) / 1e6);
+    std::string t = p.text + b;
+    if (p.phase == gdfwr::fw::Phase::Search) {
+        auto const& r = m_engine->result();
+        std::snprintf(b, sizeof b, "\nexact %d   at least %d   dead %d   unknown %d   unstable %d", r.count(gdfwr::fw::Status::Exact), r.count(gdfwr::fw::Status::AtLeast),
+                      r.count(gdfwr::fw::Status::Dead), r.count(gdfwr::fw::Status::Unknown), r.count(gdfwr::fw::Status::Unstable));
+        t += b;
+    }
+    return t;
+}
+
+// v0.4.4. The silent replay of this macro in several set-ups next to what the REAL game did with it (the last Replay). Reads the game, writes a text file, and - only
+// when a set-up made the silent replay die exactly where a real playback died - remembers that set-up for this level (it is shown in the result's set-up text, and
+// the setting "silent-use-adopted" turns it off). Runs while the game is still ours (the lock), after every measurement of this analysis is finished.
+void FwAnalysisJob::runProbeStep() {
+    if (m_cancelled || !Mod::get()->getSettingValue<bool>("probe-enabled")) return;
+    if (!m_sim || !m_sim->probe().moved || m_sim->probe().died || m_inputs.empty()) return;   // the silent game did not even run: there is nothing to compare
+    m_sim->setSliceDeadline(0.0);
+    auto& S = State::get();
+    try {
+        m_probe = runProbe(m_pl, m_inputs, m_file, S.cfgBase, describeSetup());
+    } catch (std::exception const& e) {
+        log::warn("GDFWR: the probe failed: {}", e.what());
+        return;
+    }
+    for (auto const& l : m_probe.lines) log::info("GDFWR-PROBE {}", l);
+}
+
+void FwAnalysisJob::finalize() {
+    m_finished = true;
+    auto const& res = m_engine->result();
+    m_code = res.abortCode;
+    runProbeStep();
+    if (auto const* f = m_engine->baselineFailure()) { m_nothing = true; explainRefusal(*f); return; }
+    if (!m_engine->baseline()) {                       // stopped before the baseline was proven (cancelled, invalid macro)
+        m_nothing = true;
+        m_message = res.abortMessage.empty() ? std::string("The analysis stopped before the macro was replayed completely.") : res.abortMessage;
+        return;
+    }
+    if (!res.complete) {
+        int measured = 0;   // windows that say something (a stopped run that measured nothing must not replace the result the file already has)
+        for (auto const& r : res.records)
+            if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast || r.status == gdfwr::fw::Status::Dead) measured++;
+        if (measured == 0) {
+            m_nothing = true;
+            m_message = res.abortMessage + " No window was finished, so nothing was changed.";
+            return;
+        }
+        m_stoppedEarly = true;
+        m_message = res.abortMessage;
+    }
+    buildFile();
+}
+
+void FwAnalysisJob::explainRefusal(gdfwr::fw::BaselineFailure const& f) {
+    m_message = f.message;
+    if (f.code == "BASELINE_NO_REAL_PLAYBACK" && !m_set.tracePlayback)
+        m_message += "\nThe setting \"Record the real playback and compare it\" is off, so no playback is recorded. Turn it on, or set the baseline proof to \"self-consistent\".";
+    log::info("GDFWR: analysis refused: {} - {}", f.code, f.message);
+    // The comparison with the real playback explains these refusals (where the silent replay left the game's path).
+    const bool explainable = f.code == "BASELINE_ORIGINAL_MISMATCH" || f.code == "BASELINE_DESYNC" || f.code == "BASELINE_DIED";
+    if (!explainable || !m_set.tracePlayback) return;
+    m_report = makeTraceReport(m_file, m_sim->lastFullRun());
+    m_haveReport = true;
+    std::string err;
+    auto files = writeTraceFiles(m_report, m_file.level.name, recordingsDir(), err);
+    std::vector<std::string> extra;
+    if (!files.empty()) {
+        std::string line = "The numbers are saved as csv files (open them in a spreadsheet): ";
+        for (size_t i = 0; i < files.size(); i++) line += std::string(i ? ", " : "") + files[i].filename().string();
+        extra.push_back(line);
+        extra.push_back("Folder: " + recordingsDir().string());
+    }
+    if (!err.empty()) extra.push_back("The csv files could not be written: " + err);
+    for (auto const& l : extra) { m_report.popup.push_back(l); m_report.result.push_back(l); m_report.log.push_back(l); }
+    logTraceLines(m_report.log);
+}
+
+void FwAnalysisJob::buildFile() {
+    auto const& res = m_engine->result();
+    auto const& base = *m_engine->baseline();
+    // the baseline the rings and the next trace comparison use
+    gdfwr::Baseline lb;
+    lb.macroHash = m_macroHash;
+    lb.epsilon = 0;
+    lb.hashes = base.hashes;
+    lb.samples = base.samples;
+    m_file.baseline = std::move(lb);
+    // the measurement itself
+    gdfwr::fw::ResultStore store = res;
+    store.header.macroHash = m_macroHash;
+    store.stale = false;
+    m_file.fw = std::move(store);
+    // its per-click view
+    gdfwr::ViewOptions vo;
+    vo.modVersion = GDFWR_VERSION;
+    vo.macroHash = m_macroHash;
+    vo.globalFlags = m_file.header.edit == gdfwr::EditStatus::Edited ? gdfwr::ClickFlag::Edited : 0;
+    std::vector<float> xs = randomTriggerXs(m_pl);
+    auto const& smp = base.samples;
+    vo.randomAfter = [&xs, &smp](int tick, int player) {   // a random trigger at or after the player's position at this tick: the window depends on the random state
+        if (xs.empty() || tick < 0 || size_t(tick) >= smp.size()) return false;
+        const float x = (player == 1 && smp[size_t(tick)].x2 > 0.f) ? smp[size_t(tick)].x2 : smp[size_t(tick)].x1;
+        return std::any_of(xs.begin(), xs.end(), [x](float rx) { return rx >= x; });
+    };
+    m_file.analysis = gdfwr::makeLegacyView(*m_file.fw, m_actions, vo);
+    // the document
+    m_file.header.verify = gdfwr::VerifyStatus::Verified;
+    m_file.header.verifyFailTick = -1;
+    if (m_file.header.origin != gdfwr::Origin::Recorded) {   // an import becomes COMPLETED here: the game said so
+        m_file.header.rec = gdfwr::RecStatus::Completed;
+        if (m_file.level.endTick <= 0) m_file.level.endTick = base.endTick;
+    }
+    // warnings of THIS result: what its evidence is, and what it does not cover
+    auto& w = m_file.analysis->warnings;
+    for (auto const& hw : m_file.header.warnings) w.push_back(hw);   // COARSE_INPUT, RANDOM_UNCAPTURED ...
+    w.push_back({std::string(gdfwr::code::FwRouteCoverage), res.header.routeCoverage});
+    if (base.original.kind != gdfwr::fw::OriginalCheck::Kind::RealPlayback) w.push_back({std::string(gdfwr::code::FwSelfConsistent), gdfwr::describeOriginalCheck(base.original)});
+    if (base.original.kind == gdfwr::fw::OriginalCheck::Kind::RealPlayback && base.original.ok && base.original.transientTicks > 0) {   // v0.4.5
+        char tb[200];
+        std::snprintf(tb, sizeof tb, "%d tick(s) between tick %d and %d differ from the real playback (settling on a surface); equal everywhere else", base.original.transientTicks,
+                      base.original.transientFirst, base.original.transientLast);
+        w.push_back({std::string(gdfwr::code::FwSettlingDiff), tb});
+    }
+    if (base.endVia == "end portal") w.push_back({std::string(gdfwr::code::FwEndInferred), "level end recognised by the end portal position"});
+    if (!m_set.engine.pruneDead) w.push_back({std::string(gdfwr::code::FwNoDeadCheck), "setting off"});
+    log::info("GDFWR-ANALYSIS spec {} runs {} ticks {} canaries {} | exact {} at-least {} dead {} unknown {} unstable {} | baseline {} replays, end tick {} via {}, original: {} | setup: {} | hash: {}",
+              gdfwr::kAnalysisSpec, res.header.trials, res.header.ticksSimulated, res.header.canaries, res.count(gdfwr::fw::Status::Exact), res.count(gdfwr::fw::Status::AtLeast),
+              res.count(gdfwr::fw::Status::Dead), res.count(gdfwr::fw::Status::Unknown), res.count(gdfwr::fw::Status::Unstable), base.replays, base.endTick, base.endVia,
+              gdfwr::describeOriginalCheck(base.original), res.header.setup, res.header.hashCoverage);
+    // what the baseline was proven against (for the result screen)
+    char b[260];
+    std::snprintf(b, sizeof b, "The unchanged macro was replayed %d times by the game and every tick was identical (%d ticks to the level end, %s).", base.replays, base.endTick,
+                  base.endVia.empty() ? "end of level" : base.endVia.c_str());
+    m_proof.push_back(b);
+    m_proof.push_back("Compared with the original run: " + gdfwr::describeOriginalCheck(base.original) + ".");
+    if (State::get().blockedButtons > 0)   // v0.4.5
+        m_proof.push_back(std::to_string(State::get().blockedButtons) + " button change(s) that were not the macro's (your clicks) came in during the analysis and were ignored.");
+    std::snprintf(b, sizeof b, "%llu runs of the game, %.1f million ticks simulated, %d baseline re-checks passed.", (unsigned long long)res.header.trials,
+                  double(res.header.ticksSimulated) / 1e6, res.header.canaries);
+    m_proof.push_back(b);
+    m_proof.push_back("Set-up: " + res.header.setup + ".");
+    if (!m_probe.lines.empty()) {   // v0.4.4: the silent replay next to the real game's last playback (the same lines are in the probe file)
+        m_proof.push_back("Probe (silent replay against the real game):");
+        for (auto const& l : m_probe.lines) m_proof.push_back("  " + l);
+    }
+    // the numbers of every window as files (JSON and CSV): what ended each side of each window is in there, and nowhere else. Failing to write them changes nothing.
+    {
+        std::string err;
+        auto files = gdfwr::writeResultFiles(*m_file.fw, m_file.level.name, localTime(), recordingsDir(), err);
+        if (!files.empty()) {
+            std::string line = "Every window is also saved as files (open the .csv in a spreadsheet): ";
+            for (size_t i = 0; i < files.size(); i++) line += std::string(i ? ", " : "") + files[i].filename().string();
+            m_proof.push_back(line);
+            m_proof.push_back("Folder: " + recordingsDir().string());
+        }
+        if (!err.empty()) {
+            m_proof.push_back("The window files could not be written: " + err);
+            log::warn("GDFWR: the window files could not be written: {}", err);
+        }
+    }
+}
+
+}  // namespace gdfwr::game

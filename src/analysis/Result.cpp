@@ -1,0 +1,68 @@
+#include "Result.hpp"
+
+namespace gdfwr::fw {
+
+const char* rawBasisName(RawBasis b) {
+    switch (b) {
+        case RawBasis::NotApplicable: return "n/a";
+        case RawBasis::Counterfactual: return "counterfactual";
+        case RawBasis::Unresolved: return "unresolved";
+    }
+    return "?";
+}
+
+int WindowRecord::headlineTicks() const {
+    if (status == Status::Unknown || status == Status::Unstable || status == Status::Dead) return 0;
+    if (!rawResolved()) return 0;
+    auto p = primaryRaw();
+    return p ? p->ticks() : 0;
+}
+int WindowRecord::effectiveTicks() const {
+    if (status == Status::Unknown || status == Status::Unstable || status == Status::Dead) return 0;
+    auto p = primaryEffective();
+    return p ? p->ticks() : 0;
+}
+
+EdgeBlocker WindowRecord::blockerAt(int tau) const {
+    EdgeBlocker b;
+    b.tau = tau;
+    for (const auto& m : samples) {
+        if (m.tau != tau) continue;
+        b.tested = true;
+        b.verdict = m.verdict;
+        if (m.verdict == Verdict::Death && m.deathTick >= 0) {
+            b.deathTick = m.deathTick;
+            // the last moved input acts at its recorded tick plus the offset: the partner's when one moved along, else this input's own
+            // (v0.4.6: the wave rule moves the partner by its own offset, which the sample remembers)
+            const int lastActs = linked && partnerTick >= 0 ? partnerTick + m.partnerShift() : tick + tau;
+            b.ticksAfter = m.deathTick - lastActs;
+            b.later = b.ticksAfter > kLaterLimitTicks;
+        }
+        break;
+    }
+    return b;
+}
+EdgeBlocker WindowRecord::headlineBlockerEarly() const {
+    const bool useRaw = rawResolved() && primaryRaw().has_value();
+    const auto p = useRaw ? primaryRaw() : primaryEffective();
+    if (!p) return EdgeBlocker{};
+    return blockerAt(p->lo - 1 + (useRaw ? rawOrigin : 0));
+}
+EdgeBlocker WindowRecord::headlineBlockerLate() const {
+    const bool useRaw = rawResolved() && primaryRaw().has_value();
+    const auto p = useRaw ? primaryRaw() : primaryEffective();
+    if (!p) return EdgeBlocker{};
+    return blockerAt(p->hi + 1 + (useRaw ? rawOrigin : 0));
+}
+
+const WindowRecord* ResultStore::find(uint32_t input) const {
+    for (const auto& r : records) if (r.input == input) return &r;
+    return nullptr;
+}
+int ResultStore::count(Status s) const {
+    int n = 0;
+    for (const auto& r : records) if (r.status == s) n++;
+    return n;
+}
+
+}  // namespace gdfwr::fw

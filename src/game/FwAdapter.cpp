@@ -1,0 +1,231 @@
+#include "FwAdapter.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+#include "analysis/Route.hpp"
+
+using namespace geode::prelude;
+
+namespace gdfwr::game {
+namespace {
+double nowMs() {
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+std::string inexactText(int tick, StepInfo const& i) {
+    char b[520];
+    if (i.forced)
+        std::snprintf(b, sizeof b,
+                      "At tick %d the game did not take its physics step (no call moved the level clock, the mod had to). From there every state of the replay would be one step "
+                      "behind the real game, so the run is not used. Turn off TPS / physics bypass and anything that changes the game speed, then run Analyze again.", tick);
+    else
+        std::snprintf(b, sizeof b,
+                      "At tick %d the game moved the level clock by %.3f ticks in one step instead of exactly 1 (1/240 s). This mod only measures 240 TPS physics, so the run is not "
+                      "used. Turn off TPS / physics bypass and anything that changes the game speed, then run Analyze again.", tick, i.advTicks);
+    return b;
+}
+}  // namespace
+
+RealEngineSimulator::RealEngineSimulator(PlayLayer* pl) : m_pl(pl) {}
+
+gdfwr::fw::EnvironmentInfo RealEngineSimulator::environment() {
+    if (m_envReady) return m_env;
+    auto& S = State::get();
+    gdfwr::fw::EnvironmentInfo e;
+    e.gameVersion = Loader::get()->getGameVersion();
+    e.loaderVersion = "unrecorded";                       // no loader-version call is used anywhere in this mod; see docs/ANALYSIS_STATUS.md
+    e.modVersion = GDFWR_VERSION;
+    // First release: classic levels only. Refuse BEFORE the probe, which restarts the level.
+    if (auto why = unsupportedReason(m_pl); !why.empty()) {
+        e.refusal = why;
+        e.tpsOk = false;
+        m_env = e;
+        m_envReady = true;
+        return m_env;
+    }
+    // Is the silent simulation able to run at all, and at 240 TPS? Only the stepping is probed here; nothing is adjusted to make a run agree with anything.
+    m_probe = calibrateStepper(m_pl);
+    m_startX = playerX(m_pl);
+    m_portalX = endPortalX(m_pl);
+    e.stepMode = S.stepMode == StepMode::Update ? "update" : "direct";
+    e.setup = describeSetup();
+    e.hashCoverage = "player-core-v1: x, y, y-velocity, speed, gravity, 12 state flags and the held button of each player; dual mode; time warp";
+    e.routeCoverage = "player-state transitions only: mode (the mode each player starts in is listed first), gravity side, direction, mirror, speed, dual mode, time warp (no orb, pad, portal-object or trigger hooks)";
+    e.reportsPhysics = true;
+    e.reportsMode = true;
+    e.tps = 240;
+    e.tpsOk = m_probe.tpsOk;
+    {
+        auto li = captureLevel(m_pl);
+        e.levelId = li.levelId;
+        e.levelHash = li.dataHash;
+    }
+    e.randomTriggers = int(randomTriggerXs(m_pl).size());
+    if (!m_probe.moved)
+        e.refusal = "The silent simulation does not make the player move in any way of stepping the game (" + m_probe.text + "). Nothing can be measured.";
+    else if (m_probe.died)
+        e.refusal = "The player dies in the start-up check of the silent simulation, before any input is applied (" + m_probe.text + "). Nothing can be measured.";
+    m_env = e;
+    m_envReady = true;
+    return m_env;
+}
+
+void RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
+    auto& S = State::get();
+    m_a = Active{};
+    m_a.on = true;
+    m_a.id = rq.id;
+    S.stepStats = StepStats{};
+    S.simCalls = SimCallStats{};
+    // exactly what the old silent run did to start from the level start
+    m_pl->removeAllCheckpoints();
+    restartForSim(m_pl);                      // level from the start; S.sim and the "level ended" flags are cleared
+    syncHold(m_pl, Hold{0, 0});
+    m_a.prev = routeSnapshot(m_pl);
+    // The route begins with the mode each player STARTS in (tick -1). Without it the mode of an input that comes before the first portal could not be told: a level can
+    // start in any mode, and a cube must never be assumed. Every run of a level starts the same way, so the line is the same in all of them.
+    for (int i = 0; i < 2; i++) {
+        if (!m_a.prev.p[i].present) continue;
+        gdfwr::fw::RouteEvent ev;
+        ev.player = uint8_t(i);
+        ev.kind = gdfwr::fw::RouteKind::Mode;
+        ev.value = m_a.prev.p[i].mode;
+        ev.tick = -1;
+        m_a.rep.route.push_back(ev);
+    }
+}
+
+// Route events = the CHANGES between the snapshot before this tick and the one after it, in a fixed order, so the order is comparable between runs.
+void RealEngineSimulator::noteRoute(int tick, RouteSnapshot const& cur) {
+    auto& route = m_a.rep.route;
+    auto add = [&](uint8_t player, uint16_t kind, int value) {
+        gdfwr::fw::RouteEvent ev;
+        ev.player = player;
+        ev.kind = kind;
+        ev.value = value;
+        ev.tick = tick;
+        route.push_back(ev);
+    };
+    RouteSnapshot const& old = m_a.prev;
+    for (int i = 0; i < 2; i++) {
+        auto const& a = old.p[i];
+        auto const& b = cur.p[i];
+        if (!a.present && b.present) { add(uint8_t(i), gdfwr::fw::RouteKind::Mode, b.mode); continue; }   // a player that appears (dual mode): its mode is listed, so its inputs can be told
+        if (!a.present || !b.present) continue;           // a player that disappears is the dual-mode event below
+        if (a.mode != b.mode) add(uint8_t(i), gdfwr::fw::RouteKind::Mode, b.mode);
+        if (a.upsideDown != b.upsideDown) add(uint8_t(i), gdfwr::fw::RouteKind::Gravity, b.upsideDown ? 1 : 0);
+        if (a.goingLeft != b.goingLeft) add(uint8_t(i), gdfwr::fw::RouteKind::Direction, b.goingLeft ? 1 : 0);
+        if (a.sideways != b.sideways) add(uint8_t(i), gdfwr::fw::RouteKind::Mirror, b.sideways ? 1 : 0);
+        if (a.speedMilli != b.speedMilli) add(uint8_t(i), gdfwr::fw::RouteKind::Speed, b.speedMilli);
+    }
+    if (old.dual != cur.dual) add(0, gdfwr::fw::RouteKind::Dual, cur.dual ? 1 : 0);
+    if (old.timeWarpMilli != cur.timeWarpMilli) add(0, gdfwr::fw::RouteKind::TimeWarp, cur.timeWarpMilli);
+    m_a.prev = cur;
+}
+
+gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const& rq) {
+    auto& S = State::get();
+    gdfwr::fw::TrialReport r = std::move(m_a.rep);
+    m_a = Active{};
+    // a run that kept a full trace (a baseline replay or a canary) is the one the comparison with the real playback is about
+    if (rq.wantTrace && rq.toCompletion) {
+        m_facts.samples = r.samples;
+        m_facts.died = r.end == gdfwr::fw::Termination::Died;
+        m_facts.deathTick = r.deathTick;
+        m_facts.hasDeathSample = m_facts.died && !r.samples.empty();
+        if (m_facts.hasDeathSample) m_facts.deathSample = r.samples.back();
+        m_facts.killer = r.killer;
+        m_facts.endTick = r.end == gdfwr::fw::Termination::LevelEnd ? r.endTick : -1;
+        m_facts.stepStats = S.stepStats;
+        m_facts.simCalls = S.simCalls;
+        m_facts.setup = m_env.setup;
+    }
+    return r;
+}
+
+gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest const& rq) {
+    using gdfwr::fw::Termination;
+    auto& S = State::get();
+    if (!m_a.on || m_a.id != rq.id) {                  // a new request (an abandoned run is simply forgotten)
+        if (rq.startTick != 0 || !rq.inputs) {
+            gdfwr::fw::TrialReport bad;
+            bad.end = Termination::Invalid;
+            bad.invalidWhy = "this adapter only runs from the level start (tier L0)";
+            return bad;
+        }
+        startRun(rq);
+    }
+    Active& A = m_a;
+    gdfwr::fw::TrialReport& rep = A.rep;
+    auto const& in = *rq.inputs;
+    int sinceCheck = 0;
+    for (;; A.t++) {
+        const int t = A.t;
+        // out of time for this frame? Never before 16 ticks of progress, so that every call moves the run on.
+        if (++sinceCheck >= 16 && ((m_sliceTicks > 0 && sinceCheck >= m_sliceTicks) || (m_deadlineMs > 0.0 && nowMs() > m_deadlineMs))) {
+            gdfwr::fw::TrialReport p;
+            p.pending = true;
+            return p;
+        }
+        if (t > rq.hardLimitTick) {
+            rep.end = rq.toCompletion ? Termination::Invalid : Termination::Horizon;
+            rep.invalidWhy = "the level did not end within " + std::to_string(rq.hardLimitTick) + " ticks";
+            rep.invalidTick = t;
+            return finish(rq);
+        }
+        if (!rq.toCompletion && t > rq.horizonTick) { rep.end = Termination::Horizon; return finish(rq); }
+
+        // ---- the state at the START of tick t (before the inputs of the tick) ----
+        const bool needHash = rq.wantTrace || (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0 && t >= rq.rejoinAfterTick);
+        uint64_t h = 0;
+        if (needHash) h = stateHash(m_pl);
+        rep.finalHash = h;
+        if (rq.wantTrace) { rep.hashes.push_back(h); rep.samples.push_back(sampleOf(m_pl)); }
+        if (rq.physFrom >= 0 && t >= rq.physFrom && t <= rq.physTo) {
+            if (rep.physFrom < 0) rep.physFrom = t;
+            rep.physHashes.push_back(physicsHash(m_pl));
+        }
+        if (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0 && t >= rq.rejoinAfterTick && size_t(t) < rq.baselineHashes->size()) {
+            if (h == (*rq.baselineHashes)[size_t(t)]) { if (++A.equalRun == 1) A.equalStart = t; } else A.equalRun = 0;
+            if (A.equalRun >= rq.rejoinTicks) { rep.end = Termination::Rejoined; rep.rejoinStart = A.equalStart; return finish(rq); }
+        }
+
+        // ---- the inputs of tick t, through the call the real playback uses, then exactly one physics step ----
+        while (A.next < in.size() && in[A.next].tick <= t) {
+            auto const& e = in[A.next++];
+            OwnButton own;   // v0.4.5: the macro's own input: the handleButton hook lets it through and drops every other button change while the game is ours
+            m_pl->handleButton(e.edge == gdfwr::fw::Edge::Press, gdfwr::kJump, e.player == 0);   // [BINDING] as in feedReplay
+        }
+        stepTick(m_pl);
+        rep.endTick = t;
+        rep.ticksSimulated++;
+        noteRoute(t, routeSnapshot(m_pl));
+
+        if (S.sim.dead) {
+            rep.end = Termination::Died;
+            rep.deathTick = t;
+            rep.diedMask = S.sim.diedMask;
+            rep.killer = killerText();
+            return finish(rq);
+        }
+        // This mod measures 240 TPS physics and nothing else: a tick in which the game did not take exactly one 1/240 s step is not a tick of that physics.
+        // The run says nothing about the macro and is never counted.
+        if (stepWasInexact()) {
+            rep.end = Termination::Invalid;
+            rep.invalidTick = t;
+            rep.invalidWhy = inexactText(t, S.lastStep);
+            return finish(rq);
+        }
+        // The end of the level. The hooks of playEndAnimationToPos / levelComplete set sim.done and the game's own end flag is read by levelEndReason: both
+        // are the GAME saying so. The end-portal position rule is the safety net; the result says when it was the one that ended the run (endVia).
+        if (char const* how = S.sim.done ? "game end hook" : levelEndReason(m_pl, m_startX)) {
+            rep.end = Termination::LevelEnd;
+            rep.endVia = how;
+            return finish(rq);
+        }
+    }
+}
+
+}  // namespace gdfwr::game

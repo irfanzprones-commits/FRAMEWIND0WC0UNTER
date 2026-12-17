@@ -1,0 +1,674 @@
+// v0.4.4 (probe), game side. See Probe.hpp. Everything that decides something is in core/Probe.cpp (plain C++, tested); this file only reads the game, runs the
+// silent replay in the probe's set-ups and writes text.
+//
+// EVERY member of the game that is read here is optional: it is reached through a generic lambda and `requires`, so a game / SDK without it compiles to "not
+// available" (the dump says so, see probeMembersLine) and never to an error. A member that exists but means something else than it is named after shows up in the
+// dump as a number that makes no sense; nothing decides on those numbers.
+#include "Probe.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <type_traits>
+
+#include "Bridge.hpp"
+#include "core/FileIO.hpp"
+#include "core/Original.hpp"
+#include "core/Util.hpp"
+
+using namespace geode::prelude;
+
+namespace gdfwr::game {
+namespace {
+
+constexpr long kMaxList = 20000;          // never read more entries than this from one list of the game
+constexpr long kMaxGridVisits = 600000;   // nor more than this many objects of the section grids in one dump
+constexpr size_t kMaxText = 230000;       // the real playback's recorder stops writing its window at this size (the death block is always written)
+constexpr size_t kRingSize = 16;          // dumps kept for a death that is outside the window
+constexpr int kMaxObjLines = 14;          // objects listed per dump
+constexpr float kNearX = 45.f, kNearY = 60.f;
+constexpr int kTypeHazard = 2, kTypeDecoration = 7;   // GameObjectType::Hazard / ::Decoration (numbers: the enum itself is not needed)
+
+#define PR_APPEND(o, ...) do { char b_[420]; std::snprintf(b_, sizeof b_, __VA_ARGS__); (o) += b_; } while (0)
+
+// " name=value" for any value a member can have: bool, number, enum, pointer (set / null), or a container (its size).
+template <class T>
+void putVal(std::string& o, char const* name, T const& v) {
+    char b[120];
+    if constexpr (std::is_same_v<std::remove_cv_t<T>, bool>) std::snprintf(b, sizeof b, " %s=%d", name, v ? 1 : 0);
+    else if constexpr (std::is_enum_v<T>) std::snprintf(b, sizeof b, " %s=%lld", name, static_cast<long long>(v));
+    else if constexpr (std::is_integral_v<T>) std::snprintf(b, sizeof b, " %s=%lld", name, static_cast<long long>(v));
+    else if constexpr (std::is_floating_point_v<T>) std::snprintf(b, sizeof b, " %s=%.4f", name, static_cast<double>(v));
+    else if constexpr (std::is_pointer_v<T>) std::snprintf(b, sizeof b, " %s=%s", name, v ? "set" : "null");
+    else if constexpr (requires { v.size(); }) std::snprintf(b, sizeof b, " %s.n=%lld", name, static_cast<long long>(v.size()));
+    else std::snprintf(b, sizeof b, " %s=?", name);
+    o += b;
+}
+// An optional member: written when the game has it, nothing when it does not. `member` is the full name (m_xxx); the dump shows it without the m_.
+#define PR_OPT(o, l, member) do { if constexpr (requires { (l)->member; }) putVal(o, #member + 2, (l)->member); } while (0)
+// An optional flag: its letter goes into the string when the member exists and is set.
+#define PR_FLAG(f, g, member, ch) do { if constexpr (requires { (g)->member; }) { if ((g)->member) (f) += (ch); } } while (0)
+
+// ---- the game's lists --------------------------------------------------------------------------------------------------------------------
+// Copies the entries of one of the game's object lists (a vector, with the count the game keeps beside it when it has one). false = this list is not readable.
+template <class L>
+bool gatherList(std::vector<GameObject*>& out, L const& list, long cnt) {
+    if constexpr (requires { static_cast<GameObject*>(list[0]); }) {
+        long n = cnt;
+        if constexpr (requires { list.size(); }) n = n < 0 ? static_cast<long>(list.size()) : std::min<long>(n, static_cast<long>(list.size()));
+        if (n < 0) return false;                      // an array of unknown length is never read
+        n = std::min(n, kMaxList);
+        out.reserve(static_cast<size_t>(n));
+        for (long i = 0; i < n; i++)
+            if (auto* o = static_cast<GameObject*>(list[static_cast<size_t>(i)])) out.push_back(o);
+        return true;
+    } else {
+        return false;
+    }
+}
+
+struct LayerLists {
+    bool haveHz = false, haveSo = false, haveAc = false;
+    std::vector<GameObject*> hz, so, ac;   // hazard collision list, solid collision list, active objects (the first <count> entries of each)
+};
+
+LayerLists gatherLayer(PlayLayer* pl) {
+    LayerLists L;
+    [&](auto* l) {
+        if constexpr (requires { l->m_hazardCollisionObjects; }) {
+            long cnt = -1;
+            if constexpr (requires { static_cast<long>(l->m_hazardCollisionObjectsCount); }) cnt = static_cast<long>(l->m_hazardCollisionObjectsCount);
+            L.haveHz = gatherList(L.hz, l->m_hazardCollisionObjects, cnt);
+        }
+        if constexpr (requires { l->m_solidCollisionObjects; }) {
+            long cnt = -1;
+            if constexpr (requires { static_cast<long>(l->m_solidCollisionObjectsCount); }) cnt = static_cast<long>(l->m_solidCollisionObjectsCount);
+            L.haveSo = gatherList(L.so, l->m_solidCollisionObjects, cnt);
+        }
+        if constexpr (requires { l->m_activeObjects; }) {
+            long cnt = -1;
+            if constexpr (requires { static_cast<long>(l->m_activeObjectsCount); }) cnt = static_cast<long>(l->m_activeObjectsCount);
+            L.haveAc = gatherList(L.ac, l->m_activeObjects, cnt);
+        }
+    }(pl);
+    return L;
+}
+
+// A section grid of the game: grid[x][y] is a list of objects (m_sections, m_nonEffectObjects), with the number of valid entries of every list in `sizes`.
+struct Cell { GameObject* o; int x, y; };
+
+template <class G, class Z>
+bool scanGrid(std::vector<Cell>& out, G const& grid, Z const& sizes, std::vector<GameObject*> const& want) {
+    if constexpr (requires { grid.size(); grid[0]->size(); (*grid[0])[0]->size(); static_cast<GameObject*>((*(*grid[0])[0])[0]); }) {
+        long visits = 0;
+        for (size_t x = 0; x < grid.size(); x++) {
+            auto* col = grid[x];
+            if (!col) continue;
+            for (size_t y = 0; y < col->size(); y++) {
+                auto* cell = (*col)[y];
+                if (!cell) continue;
+                long n = static_cast<long>(cell->size());
+                if constexpr (requires { sizes.size(); sizes[0]->size(); static_cast<long>((*sizes[0])[0]); }) {
+                    if (x < sizes.size() && sizes[x] && y < sizes[x]->size()) n = std::min<long>(n, static_cast<long>((*sizes[x])[y]));
+                }
+                for (long i = 0; i < n; i++) {
+                    if (++visits > kMaxGridVisits) return true;
+                    GameObject* o = static_cast<GameObject*>((*cell)[static_cast<size_t>(i)]);
+                    if (o && std::find(want.begin(), want.end(), o) != want.end()) out.push_back({o, int(x), int(y)});
+                }
+            }
+        }
+        return true;
+    } else {
+        return false;
+    }
+}
+
+struct Grids {
+    bool haveSec = false, haveNe = false;
+    std::vector<Cell> sec, ne;   // where the listed objects sit in m_sections / m_nonEffectObjects
+};
+
+Grids scanGrids(PlayLayer* pl, std::vector<GameObject*> const& want) {
+    Grids G;
+    if (want.empty()) return G;
+    [&](auto* l) {
+        if constexpr (requires { l->m_sections; }) {
+            if constexpr (requires { l->m_sectionSizes; }) G.haveSec = scanGrid(G.sec, l->m_sections, l->m_sectionSizes, want);
+            else G.haveSec = scanGrid(G.sec, l->m_sections, 0, want);
+        }
+        if constexpr (requires { l->m_nonEffectObjects; }) {
+            if constexpr (requires { l->m_nonEffectObjectsSizes; }) G.haveNe = scanGrid(G.ne, l->m_nonEffectObjects, l->m_nonEffectObjectsSizes, want);
+            else G.haveNe = scanGrid(G.ne, l->m_nonEffectObjects, 0, want);
+        }
+    }(pl);
+    return G;
+}
+
+void listSummary(std::string& o, char const* name, bool have, std::vector<GameObject*> const& v) {
+    if (!have) { PR_APPEND(o, " %s=n/a", name); return; }
+    float lo = 0.f, hi = 0.f;
+    bool first = true;
+    for (auto* g : v) {
+        const float x = g->getPositionX();
+        if (first) { lo = hi = x; first = false; } else { lo = std::min(lo, x); hi = std::max(hi, x); }
+    }
+    if (v.empty()) PR_APPEND(o, " %s[n=0]", name);
+    else PR_APPEND(o, " %s[n=%d x=%.0f..%.0f]", name, int(v.size()), double(lo), double(hi));
+}
+
+bool listHas(std::vector<GameObject*> const& v, GameObject* g) { return std::find(v.begin(), v.end(), g) != v.end(); }
+
+// The flags and counters of the layer. All optional.
+void layerFields(std::string& o, PlayLayer* pl) {
+    [&](auto* l) {
+        PR_OPT(o, l, m_ignoreDamage);
+        PR_OPT(o, l, m_resetActiveObjects);
+        PR_OPT(o, l, m_objectsDeactivated);
+        PR_OPT(o, l, m_leftSectionIndex);
+        PR_OPT(o, l, m_rightSectionIndex);
+        PR_OPT(o, l, m_bottomSectionIndex);
+        PR_OPT(o, l, m_topSectionIndex);
+        PR_OPT(o, l, m_activeObjectsCount);
+        PR_OPT(o, l, m_activeObjectsIndex);
+        PR_OPT(o, l, m_hazardCollisionObjectsCount);
+        PR_OPT(o, l, m_hazardCollisionObjectsIndex);
+        PR_OPT(o, l, m_solidCollisionObjectsCount);
+        PR_OPT(o, l, m_solidCollisionObjectsIndex);
+        PR_OPT(o, l, m_disabledObjectsCount);
+        PR_OPT(o, l, m_extraDelta);
+        PR_OPT(o, l, m_resumeTimer);
+        PR_OPT(o, l, m_currentStep);
+        PR_OPT(o, l, m_timePlayed);
+        PR_OPT(o, l, m_tickIndex);
+        PR_OPT(o, l, m_clickIndex);
+        PR_OPT(o, l, m_timestamp);
+        PR_OPT(o, l, m_isBetweenSteps);
+        PR_OPT(o, l, m_startOptimization);
+        PR_OPT(o, l, m_freezeStartCamera);
+        PR_OPT(o, l, m_started);
+        PR_OPT(o, l, m_cameraUnzoomedX);
+        PR_OPT(o, l, m_cameraWidth);
+        PR_OPT(o, l, m_halfCameraWidth);
+        PR_OPT(o, l, m_sectionXFactor);
+        PR_OPT(o, l, m_sectionYFactor);
+        PR_OPT(o, l, m_sections);
+        PR_OPT(o, l, m_nonEffectObjects);
+        // PlayLayer's own
+        PR_OPT(o, l, m_damageVerified);
+        PR_OPT(o, l, m_passedIntegrity);
+        PR_OPT(o, l, m_isIgnoreDamageEnabled);
+        PR_OPT(o, l, m_inResetDelay);
+        PR_OPT(o, l, m_isPracticeMode);
+    }(pl);
+}
+
+// The player's own fields (its hit box and whether it is stale).
+void playerFields(std::string& o, PlayerObject* p) {
+    [&](auto* g) {
+        if constexpr (requires { g->m_objectRect.origin.x; g->m_objectRect.origin.y; g->m_objectRect.size.width; g->m_objectRect.size.height; })
+            PR_APPEND(o, " rect=(%.3f,%.3f,%.3f,%.3f)", double(g->m_objectRect.origin.x), double(g->m_objectRect.origin.y), double(g->m_objectRect.size.width),
+                      double(g->m_objectRect.size.height));
+        PR_OPT(o, g, m_isObjectRectDirty);
+        PR_OPT(o, g, m_vehicleSize);
+        PR_OPT(o, g, m_playerSpeed);
+    }(p);
+}
+
+int objectTypeOf(GameObject* ob) {
+    int t = -1;
+    [&](auto* g) {
+        if constexpr (requires { static_cast<int>(g->m_objectType); }) t = static_cast<int>(g->m_objectType);
+    }(ob);
+    return t;
+}
+
+void objectLine(std::string& o, GameObject* ob, LayerLists const& L, Grids const& G, bool killer) {
+    PR_APPEND(o, "  o id=%d%s", int(ob->m_objectID), killer ? " KILLER" : "");
+    const int ty = objectTypeOf(ob);
+    if (ty >= 0) PR_APPEND(o, " ty=%d", ty);
+    PR_APPEND(o, " pos=(%.3f,%.3f)", double(ob->getPositionX()), double(ob->getPositionY()));
+    [&](auto* g) {
+        if constexpr (requires { g->m_objectRect.origin.x; g->m_objectRect.origin.y; g->m_objectRect.size.width; g->m_objectRect.size.height; })
+            PR_APPEND(o, " rect=(%.3f,%.3f,%.3f,%.3f)", double(g->m_objectRect.origin.x), double(g->m_objectRect.origin.y), double(g->m_objectRect.size.width),
+                      double(g->m_objectRect.size.height));
+        PR_OPT(o, g, m_innerSectionIndex);
+        PR_OPT(o, g, m_middleSectionIndex);
+        PR_OPT(o, g, m_outerSectionIndex);
+        PR_OPT(o, g, m_enabledGroupsCounter);
+        std::string f;
+        PR_FLAG(f, g, m_isActivated, 'A');
+        PR_FLAG(f, g, m_isDisabled, 'D');
+        PR_FLAG(f, g, m_isDisabled2, 'd');
+        PR_FLAG(f, g, m_isGroupDisabled, 'G');
+        PR_FLAG(f, g, m_isNoTouch, 'N');
+        PR_FLAG(f, g, m_isHide, 'H');
+        PR_FLAG(f, g, m_isInvisible, 'I');
+        PR_FLAG(f, g, m_isPassable, 'P');
+        PR_FLAG(f, g, m_shouldDeactivate, 'S');
+        PR_FLAG(f, g, m_skipVisibilityCulling, 'K');
+        PR_FLAG(f, g, m_useObjectRect, 'U');
+        PR_FLAG(f, g, m_hasExtendedCollision, 'X');
+        PR_FLAG(f, g, m_isObjectRectDirty, 'R');
+        PR_APPEND(o, " fl=%s", f.empty() ? "-" : f.c_str());
+    }(ob);
+    // where the game keeps it
+    if (L.haveHz) PR_APPEND(o, " hz=%d", listHas(L.hz, ob) ? 1 : 0);
+    if (L.haveAc) PR_APPEND(o, " ac=%d", listHas(L.ac, ob) ? 1 : 0);
+    if (L.haveSo) PR_APPEND(o, " so=%d", listHas(L.so, ob) ? 1 : 0);
+    auto cells = [&](char const* name, bool have, std::vector<Cell> const& cs) {
+        if (!have) return;
+        std::string s;
+        for (auto const& c : cs) if (c.o == ob) { char b[40]; std::snprintf(b, sizeof b, "%s(%d,%d)", s.empty() ? "" : ";", c.x, c.y); s += b; }
+        PR_APPEND(o, " %s=%s", name, s.empty() ? "none" : s.c_str());
+    };
+    cells("sec", G.haveSec, G.sec);
+    cells("ne", G.haveNe, G.ne);
+    o += '\n';
+}
+
+// One block of text: the state of the player, the layer and the objects near the player. withObjects = false is the cheap form (the player, the layer and the three lists only):
+// the real recorder uses it for every tick outside its window, because it keeps the last ticks before ANY death and a level can have tens of thousands of objects.
+void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, GameObject* force, std::string& out, bool withObjects = true) {
+    if (!pl) return;
+    auto* p1 = pl->m_player1;
+    const float px = p1 ? p1->getPositionX() : 0.f, py = p1 ? p1->getPositionY() : 0.f;
+    PR_APPEND(out, "T%d %s clk=%.3f half=%d last=%d", tick, tag, pl->m_gameState.m_levelTime * double(gdfwr::kTps), half ? 1 : 0, last ? 1 : 0);
+    if (p1) {
+        PR_APPEND(out, " p1=(%.4f,%.4f) yv=%.4f gnd=%d dead=%d", double(px), double(py), double(p1->m_yVelocity), p1->m_isOnGround ? 1 : 0, p1->m_isDead ? 1 : 0);
+        playerFields(out, p1);
+    }
+    layerFields(out, pl);
+    LayerLists L = gatherLayer(pl);
+    listSummary(out, "hz", L.haveHz, L.hz);
+    listSummary(out, "ac", L.haveAc, L.ac);
+    listSummary(out, "so", L.haveSo, L.so);
+    out += '\n';
+    if (!withObjects) return;
+
+    // the objects near the player: hazards first, then by distance
+    struct Cand { GameObject* o; int ty; float dx; };
+    std::vector<Cand> cands;
+    if (pl->m_objects) {
+        for (auto* ob : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!ob) continue;
+            const float dx = ob->getPositionX() - px, dy = ob->getPositionY() - py;
+            if (std::fabs(dx) > kNearX || std::fabs(dy) > kNearY) continue;
+            const int ty = objectTypeOf(ob);
+            if (ty == kTypeDecoration && ob != force) continue;
+            cands.push_back({ob, ty, std::fabs(dx)});
+        }
+    }
+    std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) {
+        const int ha = a.ty == kTypeHazard ? 0 : 1, hb = b.ty == kTypeHazard ? 0 : 1;
+        return ha != hb ? ha < hb : a.dx < b.dx;
+    });
+    if (int(cands.size()) > kMaxObjLines) cands.resize(size_t(kMaxObjLines));
+    std::vector<GameObject*> want;
+    for (auto const& c : cands) want.push_back(c.o);
+    if (force && std::find(want.begin(), want.end(), force) == want.end()) want.push_back(force);
+    Grids G = scanGrids(pl, want);
+    if (force) objectLine(out, force, L, G, true);
+    for (auto const& c : cands) if (c.o != force) objectLine(out, c.o, L, G, false);
+}
+
+}  // namespace
+
+void probeDumpTick(PlayLayer* pl, int tick, char const* tag, bool half, bool last, std::string& out) { dumpState(pl, tick, tag, half, last, nullptr, out); }
+
+void probeDumpDeath(PlayLayer* pl, PlayerObject* player, GameObject* obj, int tick, char const* tag, std::string& out) {
+    if (!pl) return;
+    const float px = player ? player->getPositionX() : 0.f, py = player ? player->getPositionY() : 0.f;
+    PR_APPEND(out, "DEATH %s at tick %d: destroyPlayer was called with %s; player at (%.4f, %.4f)\n", tag, tick, obj ? "this object (listed first, KILLER)" : "no object", double(px),
+              double(py));
+    dumpState(pl, tick, tag, false, false, obj, out);
+}
+
+std::string probeMembersLine() {
+    std::string s = "Members of this game / SDK that the dump could read (NO = it does not exist here, its fields are missing from the dump):";
+#define PR_HAS(l, member) s += (requires { (l)->member; }) ? " " #member "=yes" : " " #member "=NO"
+#define PR_HAS_CALL(l, name, call) s += (requires { (l)->call; }) ? " " #name "()=yes" : " " #name "()=NO"
+    [&](auto* l) {
+        PR_HAS(l, m_ignoreDamage);
+        PR_HAS(l, m_resetActiveObjects);
+        PR_HAS(l, m_hazardCollisionObjects);
+        PR_HAS(l, m_hazardCollisionObjectsCount);
+        PR_HAS(l, m_solidCollisionObjects);
+        PR_HAS(l, m_activeObjects);
+        PR_HAS(l, m_activeObjectsCount);
+        PR_HAS(l, m_sections);
+        PR_HAS(l, m_sectionSizes);
+        PR_HAS(l, m_nonEffectObjects);
+        PR_HAS(l, m_nonEffectObjectsSizes);
+        PR_HAS(l, m_leftSectionIndex);
+        PR_HAS(l, m_extraDelta);
+        PR_HAS(l, m_damageVerified);
+        PR_HAS(l, m_inResetDelay);
+        PR_HAS(l, m_anticheatSpike);
+        PR_HAS_CALL(l, updateAllObjectSection, updateAllObjectSection());
+        PR_HAS_CALL(l, preUpdateVisibility, preUpdateVisibility(0.f));
+        PR_HAS_CALL(l, updateVisibility, updateVisibility(0.f));
+    }(static_cast<PlayLayer*>(nullptr));
+    [&](auto* g) {
+        PR_HAS(g, m_objectRect);
+        PR_HAS(g, m_isObjectRectDirty);
+        PR_HAS(g, m_objectType);
+        PR_HAS(g, m_innerSectionIndex);
+        PR_HAS(g, m_isActivated);
+        PR_HAS(g, m_isDisabled);
+        PR_HAS(g, m_isGroupDisabled);
+        PR_HAS(g, m_isNoTouch);
+        PR_HAS(g, m_isPassable);
+        PR_HAS(g, m_orientedBox);
+    }(static_cast<GameObject*>(nullptr));
+#undef PR_HAS
+#undef PR_HAS_CALL
+    return s;
+}
+
+// ---- the recorder of the REAL playback ---------------------------------------------------------------------------------------------------
+namespace {
+void probeWindow(int firstInput, int& from, int& to) {
+    from = std::max(0, firstInput - 4);
+    to = std::max(0, firstInput) + 45;
+}
+}  // namespace
+
+void probeRealArm() {
+    auto& S = State::get();
+    const int adopted = S.probe.adopted;   // that is about the silent set-up, not about this playback
+    S.probe.reset();
+    S.probe.adopted = adopted;
+    if (!S.file || !Mod::get()->getSettingValue<bool>("probe-enabled")) return;
+    int first = 0;
+    if (!S.replay.events.empty()) {
+        first = S.replay.events.front().editedTick;
+        for (auto const& e : S.replay.events) first = std::min(first, int(e.editedTick));
+    }
+    S.probe.armed = true;
+    S.probe.macroHash = gdfwr::computeMacroHash(S.file->macro);
+    S.probe.levelId = S.file->level.levelId;
+    S.probe.firstInput = first;
+    probeWindow(first, S.probe.from, S.probe.to);
+    PR_APPEND(S.probe.text, "Recorder of the REAL playback: first input at tick %d, window of ticks %d to %d (the ticks before a death are kept as well).\n", first, S.probe.from, S.probe.to);
+}
+
+void probeRealTick(PlayLayer* pl, int tick, bool half, bool last) {
+    auto& P = State::get().probe;
+    if (!P.armed || P.deathDone || !pl || tick < P.from) return;   // before the window nothing is recorded: a playback is thousands of ticks long
+    std::string d;
+    const bool inWindow = tick <= P.to && !P.full;
+    dumpState(pl, tick, "REAL", half, last, nullptr, d, inWindow);   // outside the window: the cheap form (see dumpState)
+    P.seq++;
+    if (inWindow) {
+        if (P.text.size() + d.size() > kMaxText) {
+            P.full = true;
+            P.text += "(size limit reached: the rest of the window is not in this file)\n";
+        } else {
+            P.text += d;
+            P.lastWritten = P.seq;
+        }
+    }
+    P.ring.emplace_back(P.seq, std::move(d));
+    if (P.ring.size() > kRingSize) P.ring.pop_front();
+}
+
+void probeRealDeath(PlayLayer* pl, PlayerObject* player, GameObject* obj) {
+    auto& P = State::get().probe;
+    if (!P.armed || P.deathDone || !pl) return;
+    P.deathDone = true;
+    P.text += "---- the REAL playback DIED: the last ticks before it that are not shown above, then the state at the destroyPlayer call ----\n";
+    for (auto const& e : P.ring)
+        if (e.first > P.lastWritten) P.text += e.second;
+    probeDumpDeath(pl, player, obj, tickOf(pl), "REAL", P.text);
+    P.ring.clear();
+}
+
+void probeRealDisarm() { State::get().probe.armed = false; }
+
+// ---- the set-ups that are tried ---------------------------------------------------------------------------------------------------------
+char const* probeVariantName(int id) {
+    switch (id) {
+        case 0: return "as set (what Analyze uses)";
+        case 1: return "game action clock advanced one tick per tick";
+        case 2: return "Practice Mode the other way round";
+        case 3: return "jump button cleared after every restart";
+        case 4: return "the 0.3.2 stepping (no clearing of the leftovers, no repeated call)";
+        case 5: return "the game's sections rebuilt after every restart";
+        case 6: return "the active-object list rebuilt in every step";
+        case 7: return "visibility updated before every step";
+        case 8: return "4 warm-up frames of the game loop after every restart";
+        case 9: return "64 warm-up frames of the game loop after every restart";
+        case 10: return "ignore-damage forced off before every step";
+        case 11: return "sections rebuilt + active list rebuilt + visibility updated";
+        case 12: return "inputs applied by the game's own loop, 1 step per update() call";
+        case 13: return "inputs applied by the game's own loop, 4 steps per update() call (60 FPS)";
+        default: return "?";
+    }
+}
+
+bool probeVariantAdoptable(int id) { return id >= 1 && id <= 11; }
+
+SilentCfg probeVariantCfg(int id, SilentCfg const& base) {
+    SilentCfg c = base;
+    switch (id) {
+        case 1: c.actionClock = !base.actionClock; break;
+        case 2: c.practiceOff = !base.practiceOff; break;
+        case 3: c.syncHold = true; break;
+        case 4: c.noStepFix = true; break;
+        case 5: c.rebuildSections = true; break;
+        case 6: c.resetActive = true; break;
+        case 7: c.visEachTick = true; break;
+        case 8: c.warmup = 4; break;
+        case 9: c.warmup = 64; break;
+        case 10: c.forceDamage = true; break;
+        case 11: c.rebuildSections = c.resetActive = c.visEachTick = true; break;
+        default: break;   // 0, 12, 13: the set-up as it is (12 and 13 differ in HOW the loop runs)
+    }
+    return c;
+}
+
+int probeAdoptedFor(int64_t levelId) {
+    if (!Mod::get()->getSettingValue<bool>("silent-use-adopted")) return 0;
+    const int id = Mod::get()->getSavedValue<int>("silent-adopted-" + std::to_string(levelId), 0);
+    return probeVariantAdoptable(id) ? id : 0;
+}
+
+void probeSetAdopted(int64_t levelId, int id) { Mod::get()->setSavedValue<int>("silent-adopted-" + std::to_string(levelId), id); }
+
+// ---- one silent run ---------------------------------------------------------------------------------------------------------------------------
+namespace {
+struct RunSpec {
+    bool noInput = false;
+    int horizon = 0;                 // the last tick to simulate
+    int dumpFrom = 0, dumpTo = -1;   // the ticks that are written to *dump (the state at the start of the tick)
+    std::string* dump = nullptr;
+};
+
+gdfwr::ProbeRunResult runOne(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, SilentCfg const& cfg, int fedSteps, RunSpec const& rs) {
+    auto& S = State::get();
+    gdfwr::ProbeRunResult r;
+    S.cfg = cfg;
+    S.stepFix = Mod::get()->getSettingValue<bool>("silent-step-fix") && !cfg.noStepFix;
+    applySilentPractice(pl);
+    S.feed = SimFeed{};
+    pl->removeAllCheckpoints();
+    restartForSim(pl);                 // exactly what every run of the analysis does to start from the level start (RealEngineSimulator::startRun)
+    syncHold(pl, Hold{0, 0});
+    if (S.warmupBad) { r.whyNot = "a warm-up frame took a physics step, so the run would not be the same macro from the same start"; return r; }
+    const float startX = playerX(pl);
+    r.ran = true;
+    if (fedSteps > 0) {
+        S.feed.on = true;
+        if (!rs.noInput)
+            for (auto const& e : inputs) S.feed.events.push_back({int(e.tick), e.edge == gdfwr::fw::Edge::Press, int(e.player)});
+        int t = 0;
+        while (t <= rs.horizon) {
+            stepFed(pl, fedSteps);
+            const int now = tickOf(pl);
+            r.ticks = now;
+            if (S.sim.dead || S.sim.done || levelEndReason(pl, startX)) break;
+            if (now <= t) { r.ran = false; r.whyNot = "the game's update() did not move the level clock"; break; }
+            t = now;
+        }
+        r.loopTick = t;
+        S.feed = SimFeed{};
+    } else {
+        size_t next = 0;
+        for (int t = 0; t <= rs.horizon; t++) {
+            if (rs.dump && t >= rs.dumpFrom && t <= rs.dumpTo) probeDumpTick(pl, t, "SILENT", false, true, *rs.dump);
+            if (!rs.noInput) {
+                while (next < inputs.size() && inputs[next].tick <= t) {
+                    auto const& e = inputs[next++];
+                    OwnButton own;   // v0.4.5: the probe's own input (see State::ownButtons)
+                    pl->handleButton(e.edge == gdfwr::fw::Edge::Press, gdfwr::kJump, e.player == 0);   // [BINDING] as in RealEngineSimulator::runTrial
+                }
+            }
+            stepTick(pl);
+            r.ticks = t + 1;
+            r.loopTick = t;
+            if (S.sim.dead || S.sim.done || levelEndReason(pl, startX)) break;
+        }
+    }
+    if (r.ran && S.sim.dead) {
+        r.died = true;
+        r.deathTick = S.sim.hookTick >= 0 ? S.sim.hookTick : r.loopTick;
+        r.hasKiller = S.sim.killerHasObject;
+        r.killerId = S.sim.killerId;
+        r.killerX = S.sim.killerX;
+        r.killerY = S.sim.killerY;
+        r.killerText = killerText();
+    } else if (r.ran && (S.sim.done || levelEndReason(pl, startX))) {
+        r.reachedEnd = true;
+    }
+    r.ignoredAnticheat = S.sim.ignoredAnticheat;
+    return r;
+}
+
+std::string macroTextOf(std::vector<gdfwr::fw::InputEvent> const& in) {
+    std::string t;
+    size_t n = 0;
+    for (auto const& e : in) {
+        if (n++ >= 16) { t += ", ..."; break; }
+        char b[64];
+        std::snprintf(b, sizeof b, "%s%s %d%s", n > 1 ? ", " : "", e.edge == gdfwr::fw::Edge::Press ? "press" : "release", int(e.tick), e.player ? " (player 2)" : "");
+        t += b;
+    }
+    return t;
+}
+
+gdfwr::ProbeOracle makeOracle(gdfwr::GdfwrFile const& file) {
+    auto const& tr = State::get().trace;
+    gdfwr::ProbeOracle o;
+    const std::string why = gdfwr::realPlaybackProblem(&tr, gdfwr::computeMacroHash(file.macro), file.level.levelId);
+    if (!why.empty()) { o.note = "no usable real playback of this macro (" + why + ")"; return o; }
+    o.available = true;
+    if (tr.end != gdfwr::TraceEnd::Died) { o.note = "the last real playback of this macro did not end in a death"; return o; }
+    o.died = true;
+    o.deathTick = tr.killTick >= 0 ? tr.killTick : (tr.calls.empty() ? -1 : tr.calls.back().tick);
+    if (!tr.killer.empty()) {
+        o.killerText = tr.killer;
+        o.hasKiller = tr.killHasObject;
+        o.killerId = tr.killId;
+        o.killerX = tr.killX;
+        o.killerY = tr.killY;
+    }
+    return o;
+}
+}  // namespace
+
+ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, gdfwr::GdfwrFile const& file, SilentCfg const& baseCfg, std::string const& setupText) {
+    using clock = std::chrono::steady_clock;
+    auto& S = State::get();
+    ProbeResult R;
+    if (!pl || !S.sim.active) { R.whyNot = "the game is not held by the analysis"; return R; }
+    const auto t0 = clock::now();
+    const SilentCfg usedCfg = S.cfg;          // what Analyze really used (the user's settings, plus an adopted set-up)
+    const bool usedStepFix = S.stepFix;
+    auto& rep = R.report;
+    rep.modVersion = GDFWR_VERSION;
+    rep.gameVersion = Loader::get()->getGameVersion();
+    rep.levelName = file.level.name;
+    rep.levelId = file.level.levelId;
+    rep.macroText = macroTextOf(inputs);
+    rep.setup = setupText;
+    rep.alreadyAdoptedId = S.probe.adopted;
+    int first = -1;
+    for (auto const& e : inputs) first = first < 0 ? int(e.tick) : std::min(first, int(e.tick));
+    rep.firstInputTick = first;
+    probeWindow(std::max(0, first), rep.windowFrom, rep.windowTo);
+    rep.real = makeOracle(file);
+    const int horizonMacro = rep.real.died ? std::max(rep.real.deathTick, 0) + 40 : std::max(0, first) + 100;
+    const int horizonNoInput = std::max(horizonMacro, std::max(0, first) + 240);
+    rep.horizon = horizonMacro;
+
+    std::string silentDump;
+    int budgetTicks = 0;
+    for (int id = 0; id < kProbeVariantCount; id++) {
+        gdfwr::ProbeVariantRow row;
+        row.id = id;
+        row.name = probeVariantName(id);
+        row.adoptable = probeVariantAdoptable(id);
+        const SilentCfg cfg = id == 0 ? usedCfg : probeVariantCfg(id, baseCfg);   // the variants are made from the user's settings, never stacked on an adopted set-up
+        const int fed = id == 12 ? 1 : id == 13 ? 4 : 0;
+        const double elapsed = std::chrono::duration<double>(clock::now() - t0).count();
+        if (elapsed > 8.0 || budgetTicks > 40000) {
+            row.macro.whyNot = row.noClick.whyNot = "time budget of the probe used up";
+            rep.rows.push_back(row);
+            continue;
+        }
+        if (rep.real.died || id == 0) {
+            RunSpec rs;
+            rs.horizon = horizonMacro;
+            if (id == 0) { rs.dump = &silentDump; rs.dumpFrom = rep.windowFrom; rs.dumpTo = rep.windowTo; }
+            row.macro = runOne(pl, inputs, cfg, fed, rs);
+            budgetTicks += row.macro.ticks;
+        } else {
+            row.macro.whyNot = "not run: the last real playback did not die, so there is no real death to compare with";
+        }
+        RunSpec rn;
+        rn.noInput = true;
+        rn.horizon = horizonNoInput;
+        row.noClick = runOne(pl, inputs, cfg, fed, rn);
+        budgetTicks += row.noClick.ticks;
+        rep.rows.push_back(row);
+    }
+    // put everything back as Analyze had it
+    S.cfg = usedCfg;
+    S.stepFix = usedStepFix;
+    S.feed = SimFeed{};
+    applySilentPractice(pl);
+
+    rep.silentDump = silentDump;
+    if (S.probe.macroHash == gdfwr::computeMacroHash(file.macro) && S.probe.levelId == file.level.levelId && !S.probe.text.empty()) rep.realDump = S.probe.text;
+    else if (!S.probe.text.empty()) rep.notes.push_back("A recording of the real playback exists, but it is of another macro or level: it is not used.");
+    rep.adoptedId = gdfwr::chooseAdoptedVariant(rep.rows, rep.real);
+    if (rep.adoptedId > 0) {
+        if (Mod::get()->getSettingValue<bool>("silent-use-adopted")) {
+            probeSetAdopted(file.level.levelId, rep.adoptedId);
+            S.probe.adopted = rep.adoptedId;
+        } else {
+            rep.notes.push_back("The setting \"Use the silent set-up that matched the real game\" is off: the set-up that matched was NOT saved.");
+        }
+    }
+    rep.notes.push_back(probeMembersLine());
+    rep.notes.push_back(std::string("The probe took ") + std::to_string(int(std::chrono::duration<double>(clock::now() - t0).count() * 1000.0)) + " ms and simulated " +
+                        std::to_string(budgetTicks) + " ticks.");
+
+    // the file
+    std::string text = gdfwr::renderProbeReport(rep);
+    const std::string base = gdfwr::defaultFileName(file.level.name, localTime(), true, "") + "_probe.txt";
+    const auto path = recordingsDir() / base;
+    std::vector<uint8_t> bytes(text.begin(), text.end());
+    std::string err;
+    if (gdfwr::writeAtomicBytes(path, bytes, false, &err)) R.fileName = base;
+    else R.fileError = err;
+    R.lines = gdfwr::probeSummaryLines(rep, R.fileName);
+    if (!R.fileError.empty()) R.lines.push_back("The probe file could not be written: " + R.fileError);
+    R.adoptedId = rep.adoptedId;
+    R.ran = true;
+    return R;
+}
+
+}  // namespace gdfwr::game

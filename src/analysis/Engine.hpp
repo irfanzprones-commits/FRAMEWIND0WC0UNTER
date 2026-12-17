@@ -1,0 +1,126 @@
+// The orchestrator. It owns the order of work and nothing else; every verdict comes from the ISimulator and every decision about a window from
+// InputSearch / DeadProbe / Judge. It is a state machine driven ONE TRIAL AT A TIME (`step()`), so a UI can run it in slices and cancel it.
+//
+//   Baseline   N replays of the unchanged macro must agree tick for tick and agree with what is known about the original run (Baseline.hpp).
+//              If not, NOTHING is measured and the first difference is reported.
+//   Dead       every click is removed alone, cumulatively (Dead.hpp).
+//   Search     one InputSearch per input, in order.
+//   Canary     every `canaryEvery` trials, and once at the end, the baseline is replayed again. If it no longer replays identically, something leaked
+//              from one trial into the next: the run stops, and every window measured since the last good canary is marked Unstable.
+#pragma once
+#include <memory>
+#include <set>
+
+#include "Dead.hpp"
+
+namespace gdfwr::fw {
+
+struct EngineOptions {
+    SearchOptions search;
+    BaselineOptions baseline;
+    bool pruneDead = true;
+    int canaryEvery = 40;            // 0 = never
+    uint64_t maxTrials = 0;          // 0 = unlimited. When reached, the run stops and says so; the unfinished window is Unknown.
+    int firstInput = 0;              // analyse the inputs [firstInput, lastInput] (lastInput < 0 = to the end)
+    int lastInput = -1;
+    std::set<uint32_t> skipSeqs;     // inputs that are replayed but not measured (e.g. the synthetic last release of a macro that ends while holding)
+    // The TAP RULE (see Search.hpp). After the baseline the mode of every input is read from the route: in a tap mode (cube, ufo, ball, spider, swing) a press is measured
+    // alone and its release is not measured at all. Needs a simulator that reports the mode (EnvironmentInfo::reportsMode); without one the rule is not applied and the
+    // result says so. Off = every input is measured, as before.
+    bool tapRule = false;
+    // The WAVE RULE (see Search.hpp; only with the Linked model). After the baseline the mode of every input is read from the route: a pair of clicks that is applied in the
+    // wave moves its partner by what keeps the height of the wave, not by the same number of ticks. Needs a simulator that reports the mode; without one the rule is not
+    // applied and the result says so. Off = the plain linked move, as in 0.4.5.
+    bool waveRule = false;
+};
+OptionsSnapshot snapshotOf(const EngineOptions& o);
+
+enum class Phase : uint8_t { Baseline, Dead, Search, Finished };
+const char* phaseName(Phase p);
+
+struct Progress {
+    Phase phase = Phase::Baseline;
+    size_t done = 0, total = 0;      // inside the phase: replays / clicks / inputs
+    int currentInput = -1;
+    uint64_t trials = 0, ticksSimulated = 0;
+    std::string text;                // one line for a progress bar
+};
+
+class Engine {
+public:
+    // `inputs` must be in application order (ticks ascending), start with a press and alternate per player.
+    Engine(ISimulator& sim, std::vector<InputEvent> inputs, EngineOptions opt, ResultHeader headerSeed);
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    // Earlier results of the SAME macro against the SAME baseline with the SAME settings are kept and not measured again (checked after the baseline).
+    void resumeFrom(ResultStore previous);
+
+    bool step();                      // at most one runTrial() call; true while there is more to do
+    void run() { while (step()) {} }
+    void cancel() { cancelled_ = true; }
+
+    bool finished() const { return phase_ == Phase::Finished; }
+    const BaselineFailure* baselineFailure() const { return baselineFailure_ ? &*baselineFailure_ : nullptr; }
+    const BaselineRecord* baseline() const { return baseline_ ? &*baseline_ : nullptr; }
+    const ResultStore& result() const { return store_; }
+    Progress progress() const;
+    uint64_t trials() const { return trials_; }
+
+private:
+    enum class Role : uint8_t { Baseline, Canary, DeadProbe, Search };
+    struct Pending {
+        bool has = false;
+        Role role = Role::Baseline;
+        TrialRequest rq;
+        std::vector<InputEvent> inputs;   // owned list for Search / Canary requests (Baseline and Dead requests point into their owners)
+        Query q;
+    };
+    bool plan();
+    bool planBaseline();
+    bool planDead();
+    bool planSearch();
+    bool planCanary();
+    void dispatch(TrialReport rep);
+    void startSearchPhase();
+    void prepareSearch();
+    void pushRecord(WindowRecord w);
+    void stopRun(const std::string& code, const std::string& message);
+    void finishRun();
+    void finalizeHeader();
+    bool inRange(size_t index) const { return int(index) >= opt_.firstInput && (opt_.lastInput < 0 || int(index) <= opt_.lastInput); }
+    uint64_t nextId() { return ++idCounter_; }
+    std::string validateInputs() const;
+
+    ISimulator& sim_;
+    std::vector<InputEvent> inputs_;
+    EngineOptions opt_;
+    ResultStore store_;
+    Phase phase_ = Phase::Baseline;
+    EnvironmentInfo env_;
+    std::unique_ptr<BaselineBuilder> builder_;
+    std::optional<BaselineRecord> baseline_;
+    std::optional<BaselineFailure> baselineFailure_;
+    Pending pending_;
+    uint64_t idCounter_ = 0, trials_ = 0, ticks_ = 0;
+
+    std::vector<Click> clicks_;
+    std::vector<InputEvent> current_;           // the macro without the clicks found dead so far
+    size_t deadIdx_ = 0;
+    std::unique_ptr<DeadProbe> probe_;
+    std::set<uint32_t> deadSeqs_;
+    std::map<uint32_t, std::string> deadNote_;  // by the seq of the press
+
+    bool searchPrepared_ = false;
+    std::vector<size_t> todo_;
+    size_t searchPos_ = 0;
+    std::unique_ptr<InputSearch> search_;
+    std::set<size_t> resumedInputs_;
+    std::optional<ResultStore> resume_;
+
+    int trialsSinceCanary_ = 0, canaries_ = 0, invalidRun_ = 0;
+    std::vector<size_t> unverified_;            // indices into store_.records measured since the last good canary
+    bool cancelled_ = false, started_ = false, finalCanaryDone_ = false;
+};
+
+}  // namespace gdfwr::fw
