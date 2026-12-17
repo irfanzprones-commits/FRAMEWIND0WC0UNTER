@@ -1,0 +1,349 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"version": "v0.4.6",
+	"id": "clirfan.gdfwr",
+	"name": "GDFWR - Frame Window Recorder",
+	"developer": "clirfan",
+	"description": "Records a run, proves it by replay, and measures the frame window of every click.",
+	"resources": {
+		"sprites": [
+			"resources/ring-button.png",
+			"resources/ring-tint.png",
+			"resources/hud_panel.png",
+			"resources/hud_panel_small.png",
+			"resources/hud_inset.png",
+			"resources/hud_chip.png",
+			"resources/hud_chip_active.png",
+			"resources/hud_rec_pill.png",
+			"resources/hud_dot.png",
+			"resources/hud_progress_track.png",
+			"resources/hud_progress_fill.png",
+			"resources/btn_wide.png",
+			"resources/btn_wide_on.png",
+			"resources/btn_wide_off.png",
+			"resources/btn_close.png",
+			"resources/btn_close_off.png",
+			"resources/btn_chevron_left.png",
+			"resources/btn_chevron_left_off.png",
+			"resources/btn_chevron_right.png",
+			"resources/btn_chevron_right_off.png",
+			"resources/btn_record.png",
+			"resources/btn_record_off.png",
+			"resources/btn_record_on.png",
+			"resources/btn_stop.png",
+			"resources/btn_stop_off.png",
+			"resources/btn_pause.png",
+			"resources/btn_pause_off.png",
+			"resources/btn_pause_on.png",
+			"resources/btn_play.png",
+			"resources/btn_play_off.png",
+			"resources/btn_play_on.png",
+			"resources/btn_analyze.png",
+			"resources/btn_analyze_off.png",
+			"resources/btn_analyze_on.png",
+			"resources/btn_replay.png",
+			"resources/btn_replay_off.png",
+			"resources/btn_replay_on.png",
+			"resources/btn_edit.png",
+			"resources/btn_edit_off.png",
+			"resources/btn_pitch.png",
+			"resources/btn_pitch_off.png",
+			"resources/btn_pitch_on.png",
+			"resources/btn_save.png",
+			"resources/btn_save_off.png",
+			"resources/btn_save_as.png",
+			"resources/btn_save_as_off.png",
+			"resources/btn_load.png",
+			"resources/btn_load_off.png",
+			"resources/btn_import.png",
+			"resources/btn_import_off.png",
+			"resources/btn_export.png",
+			"resources/btn_export_off.png",
+			"resources/btn_frame.png",
+			"resources/btn_frame_off.png"
+		],
+		"files": [
+			"resources/classic.wav"
+		]
+	},
+	"tags": [
+		"utility",
+		"gameplay"
+	],
+	"settings": {
+		"title-recording": {
+			"type": "title",
+			"name": "Recording"
+		},
+		"auto-save": {
+			"type": "bool",
+			"name": "Auto-save recordings",
+			"description": "Write a finished or partial recording to the gdfwr folder automatically.",
+			"default": true
+		},
+		"show-hud": {
+			"type": "bool",
+			"name": "Show recording HUD",
+			"description": "Small text in the top-left corner while recording (REC, number of actions).",
+			"default": true
+		},
+		"click-between-steps": {
+			"type": "bool",
+			"name": "Clicks are exact to 1 tick",
+			"description": "Turn this on when you play with click-between-frames/steps. Otherwise the mod assumes a click is only exact to 240 / FPS ticks and marks the file COARSE_INPUT.",
+			"default": false
+		},
+		"title-verify": {
+			"type": "title",
+			"name": "Analyze (measuring the windows)"
+		},
+		"ask-before-reanalyze": {
+			"type": "bool",
+			"name": "Ask before analysing again",
+			"description": "When the open recording already has an up-to-date result, pressing Analyze asks \"Analyze again?\" first (the result takes a long time to make and is replaced). Off: Analyze starts at once.",
+			"default": true
+		},
+		"silent-step-fix": {
+			"type": "bool",
+			"name": "Silent replay: redo a step the game did not take",
+			"description": "ON (default): when the game's own update() does not take its physics step (it did not move the level clock and did not move the player), the silent replay calls it again, so that one tick is always one real step. OFF: the v0.3.2 behaviour, where the mod moves the clock itself and the physics stays one step behind for every step that was lost (the silent replay then dies at jumps that pass in normal playback). Leave it ON unless you are comparing.",
+			"default": true
+		},
+		"silent-step-mode": {
+			"type": "string",
+			"name": "Silent replay: way of stepping (advanced)",
+			"description": "auto (default): the start-up check measures both ways of stepping the game (update = the game's own per-frame function, direct = its physics step) and uses the one that loses fewer steps. update / direct: use that way when the player moves in it (to find out which one matches the real playback; the failure report says which one was used).",
+			"default": "auto",
+			"one-of": [
+				"auto",
+				"update",
+				"direct"
+			]
+		},
+		"silent-practice-off": {
+			"type": "bool",
+			"name": "Silent replay: leave Practice Mode",
+			"description": "ON (default): Practice Mode is switched off while Analyze runs, exactly as the real playback (Replay) does, so that the silent replay and the real playback run the same way. OFF: the silent replay stays in Practice Mode when the level was in it. Whatever you choose is recorded with the result; the baseline check decides whether the silent replay agrees with the real playback, not this setting.",
+			"default": true
+		},
+		"silent-action-clock": {
+			"type": "bool",
+			"name": "Silent replay: advance the game's clock (experiment)",
+			"description": "OFF (default). ON: after every tick of the silent replay the game's own action clock is advanced by one tick, so everything in the game that is driven by that clock (timed actions, tweens) happens at the tick it would in the real game. Try it if a window is wider than what you get by hand in the real game. Whatever you choose is recorded with the result; the baseline check decides whether the silent replay still agrees with the real playback, not this setting.",
+			"default": false
+		},
+		"silent-anticheat-verify": {
+			"type": "bool",
+			"name": "Silent replay: mark the anti-cheat check as passed",
+			"description": "ON (default, 0.4.5). The game puts an invisible spike on the player in every tick until it has recorded that damage works, and a real playback records that in the first tick. The silent replay used to swallow that call, so the spike stayed on the player for the whole run and hid the real spikes behind it (the first jump of '120 fps jump' read 18 ticks instead of 2). ON = the silent replay does what a real playback does. OFF = the 0.4.4 behaviour.",
+			"default": true
+		},
+		"fw-proof": {
+			"type": "string",
+			"name": "Baseline proof",
+			"description": "real-playback (default): nothing is measured until the silent replay was compared, tick for tick, with a real playback of this exact macro (play it with Replay until the level is completed, then press Analyze). self-consistent: the silent replay only has to repeat itself and to end no later than the recorded run did; every result then says it was NOT compared with a real playback.",
+			"default": "real-playback",
+			"one-of": [
+				"real-playback",
+				"self-consistent"
+			]
+		},
+		"fw-accept-transient": {
+			"type": "bool",
+			"name": "Accept short settling differences",
+			"description": "ON (default, 0.4.5). The real playback and the silent replay may differ at a few ticks right after the player lands on a surface (x equal, y within 1 unit, the vertical speed jumping for a few ticks) and be equal again afterwards, because the real game calls the physics with another frame structure. ON = that does not stop Analyze; the result says which ticks it was. OFF = any difference at all stops it (0.4.4).",
+			"default": true
+		},
+		"fw-baseline-replays": {
+			"type": "int",
+			"name": "Baseline replays",
+			"description": "How many times the unchanged macro is replayed before anything is measured. All replays must agree on every tick (positions, speeds, flags, route, end of the level). 2 is the least that proves the replay repeats itself.",
+			"default": 2,
+			"min": 2,
+			"max": 5
+		},
+		"fw-window-model": {
+			"type": "string",
+			"name": "Which clicks move when one is measured",
+			"description": "linked (default): the click AND the next click of the same player (the release of a press, or the next press after a release) move together by the same number of ticks, so the time between them stays the same. In a mode where the position adds up over time (wave, ship) this gives what the click itself allows: use it for waves. strict: only the one click moves and every other click stays at its recorded tick (the rule of version 0.4.0); in a wave the window then shrinks to what the tightest place later in the level allows. Every result records the rule it used, and a result made with the other rule is never reused.",
+			"default": "linked",
+			"one-of": [
+				"linked",
+				"strict"
+			]
+		},
+		"fw-tap-rule": {
+			"type": "bool",
+			"name": "Taps: count presses only",
+			"description": "On (default): in the cube, UFO, ball, spider and swing modes a click answers one press with one action and the release does nothing, so only the PRESS gets a window (one ring), and it is measured with that one press moving alone (every other click stays where it was recorded). The release of such a click gets no window, no ring and no count. A press cannot pass its own release: when it would, the release moves along with it. Clicks in the ship, wave and robot modes are not affected: they follow 'Which clicks move'. Off: every press and every release is measured, as in version 0.4.1.",
+			"default": true
+		},
+		"fw-wave-rule": {
+			"type": "bool",
+			"name": "Wave: keep the height when a click moves",
+			"description": "On (default): in the wave, a click that turns the wave from FLAT ground (the first press of a level, a press that leaves a floor or ceiling) moves its partner click by HALF as far, not by the same number of ticks, because that turn changes the height only half as much as the release does. This keeps the wave on its recorded path, so such a click gets the window it really has (3 where 0.4.5 said 1 or 2, depending on the tick the macro happened to be recorded at). Clicks between two slopes are not affected. Used with 'Which clicks move' = linked only. Off: the plain linked rule of 0.4.5. A result made with the other setting is never reused.",
+			"default": true
+		},
+		"fw-scan-range": {
+			"type": "int",
+			"name": "Scan range (ticks)",
+			"description": "Every whole tick from -N to +N around a click is tested; the search never stops at the first failure, so passing gaps are found. A side that still passes at its outer edge is extended further. A gap further out than the range can be missed: every result says which range was tested.",
+			"default": 12,
+			"min": 4,
+			"max": 30
+		},
+		"fw-extend-max": {
+			"type": "int",
+			"name": "Largest search distance (ticks)",
+			"description": "A side that keeps passing is extended tick by tick up to this distance; then the window is reported as 'at least' (N+), because the search stopped, not because the window ended.",
+			"default": 60,
+			"min": 12,
+			"max": 120
+		},
+		"fw-horizon": {
+			"type": "string",
+			"name": "How far a shifted click is followed",
+			"description": "screen: about 2 seconds after the click (fast; a death later in the level is missed). confirm-edges (default): short runs find the window, then the passes that decide its edges (and every pass of a window of 4 ticks or less) are re-run to the end of the level. thorough: every passing shift is re-run to the end of the level (slowest).",
+			"default": "confirm-edges",
+			"one-of": [
+				"confirm-edges",
+				"screen",
+				"thorough"
+			]
+		},
+		"fw-screen-ticks": {
+			"type": "int",
+			"name": "Screening length (ticks after the click)",
+			"description": "How long the short runs are followed after the last changed click. 480 ticks = 2 seconds. A run that has returned to the verified run for 60 ticks in a row stops earlier.",
+			"default": 480,
+			"min": 120,
+			"max": 2400
+		},
+		"fw-canary-every": {
+			"type": "int",
+			"name": "Re-check the baseline every N runs (0 = never)",
+			"description": "The unchanged macro is replayed again every N runs and once at the end. If the game no longer replays it identically, something leaked from one run into the next: the analysis stops and the windows since the last good check are marked unstable.",
+			"default": 40,
+			"min": 0,
+			"max": 500
+		},
+		"fw-prune-dead": {
+			"type": "bool",
+			"name": "Look for dead clicks",
+			"description": "A click is dead when removing it changes nothing after it (the replay without it is identical from the click's release on, to the end of the level). Costs one short run per click and a full run per candidate. Dead clicks have no window and are not counted.",
+			"default": true
+		},
+		"fw-max-trials": {
+			"type": "int",
+			"name": "Stop after N runs of the game (0 = no limit)",
+			"description": "A safety limit for very long macros. When it is reached, the windows that were finished are kept and the rest are not analysed.",
+			"default": 0,
+			"min": 0,
+			"max": 1000000000
+		},
+		"title-replay": {
+			"type": "title",
+			"name": "Replay"
+		},
+		"precision-readout": {
+			"type": "bool",
+			"name": "Show precision readout",
+			"description": "Raw Precision (24h) in sigma/s at the bottom left of the replay. PROVISIONAL: the model is not confirmed yet.",
+			"default": true
+		},
+		"ring-hold": {
+			"type": "float",
+			"name": "Ring: seconds fully visible",
+			"description": "A ring appears at once (no animation) and stays at full strength for this long.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 10.0
+		},
+		"ring-fade": {
+			"type": "float",
+			"name": "Ring: seconds of fading",
+			"description": "After the time above the ring fades out slowly over this many seconds.",
+			"default": 2.0,
+			"min": 0.1,
+			"max": 10.0
+		},
+		"ring-follow-level": {
+			"type": "bool",
+			"name": "Ring stays in the level",
+			"description": "On (default): a ring is fixed in the level at the place of the click or release and scrolls away with the level. Off: it stays where it appeared on the screen until it has faded. A release-insensitive action is not shown.",
+			"default": true
+		},
+		"ring-style": {
+			"type": "string",
+			"name": "Ring look",
+			"description": "tinted (default): the ring of the resources folder (dark outline, bright band, dark inner outline) with its band in the colour of the window, the colours of the counters on the left. blue: the blue ring exactly as it is in resources/ring-button.png, for every window.",
+			"default": "tinted",
+			"one-of": [
+				"tinted",
+				"blue"
+			]
+		},
+		"title-sound": {
+			"type": "title",
+			"name": "Ring sound"
+		},
+		"ring-sound": {
+			"type": "bool",
+			"name": "Play a sound when a ring appears",
+			"description": "Plays classic.wav for every ring with a measured window; the grey ? ring is silent. Every label has its own pitch: set it with the Ring pitch button in the GDFWR panel or above the counters during a replay.",
+			"default": true
+		},
+		"ring-sound-volume": {
+			"type": "float",
+			"name": "Ring sound volume",
+			"description": "0 = silent, 1 = full volume.",
+			"default": 1.0,
+			"min": 0.0,
+			"max": 1.0
+		},
+		"title-diagnostics": {
+			"type": "title",
+			"name": "Diagnostics"
+		},
+		"trace-playback": {
+			"type": "bool",
+			"name": "Record the real playback and compare it with the silent replay",
+			"description": "ON (default): while Replay plays your macro in the level, the mod notes the position and y velocity of the player at the start of every physics step (about 240 per second, at most 12 minutes). Analyze compares its silent replay with that real playback tick by tick (see \"Baseline proof\"): the first tick where they differ is reported with both sets of values, whether one equals the other shifted by a few ticks, the step mode, FPS, TPS and click-between-steps. A difference stops the analysis before anything is measured: nothing is adjusted to make the two agree. The report goes into the popup, the Geode log (lines GDFWR-TRACE) and two csv files next to your recordings. OFF: nothing is recorded, so \"Baseline proof\" cannot be real-playback.",
+			"default": true
+		},
+		"probe-enabled": {
+			"type": "bool",
+			"name": "Probe: compare the silent replay with the real game",
+			"description": "ON (default): while Replay plays your macro, the mod writes down what the game's collision code holds around the player (a few dozen ticks around your first click, and the last ticks before a death). When Analyze finishes it replays the macro and an empty macro in a dozen set-ups of the silent replay, puts the result next to what the real game did, and writes ONE text file (name ends in _probe.txt) next to your recordings. It only reads the game and changes no number by itself (the one thing that can, a set-up that reproduced a real death, has its own setting below). OFF: nothing is recorded and no file is written.",
+			"default": true
+		},
+		"silent-use-adopted": {
+			"type": "bool",
+			"name": "Use the silent set-up that matched the real game",
+			"description": "ON (default): when the probe finds a set-up of the silent replay that dies at the same tick and on the same object as a REAL playback of your macro did (and the set-up Analyze used did not), that set-up is remembered for this level and used from the next analysis on; every result says so in its set-up text. The baseline check still has the last word. OFF: the probe never changes the set-up, and a set-up it remembered earlier is not used.",
+			"default": true
+		},
+		"title-keys": {
+			"type": "title",
+			"name": "Hotkeys"
+		},
+		"key-panel": {
+			"type": "keybind",
+			"name": "Open the GDFWR panel",
+			"default": "Ctrl+Shift+G"
+		},
+		"key-record": {
+			"type": "keybind",
+			"name": "Start / stop recording",
+			"default": "Ctrl+Shift+R"
+		},
+		"key-pause-record": {
+			"type": "keybind",
+			"name": "Pause / resume recording",
+			"default": "Ctrl+Shift+P"
+		}
+	}
+}

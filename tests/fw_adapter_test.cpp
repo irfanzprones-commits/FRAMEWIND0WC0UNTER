@@ -1,0 +1,987 @@
+// Runs the REAL adapter (src/game/FwAdapter.cpp, Bridge.cpp) and the REAL engine against a tiny fake game.
+// It proves OUR logic: when inputs are applied, at which moment the state is sampled, how a trial ends, how a run is cut into time slices and
+// abandoned, what the route and the physics hash report, and that the engine can measure a window through it.
+// It does NOT prove anything about Geometry Dash: the fake game is ours too. Build + run: sh tests/fw_adapter.sh
+#include <Geode/Geode.hpp>
+
+#include <climits>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <sstream>
+
+#include "analysis/Engine.hpp"
+#include "core/Probe.hpp"
+#include "core/Session.hpp"
+#include "core/Trace.hpp"
+#include "game/FwAdapter.hpp"
+#include "game/Probe.hpp"
+#include "ui/Overlays.hpp"
+
+// ---- link stubs for the UI pieces Jobs.cpp refers to (never used here) ----
+namespace gdfwr::ui {
+ReplayHud* ReplayHud::create(int) { return nullptr; }
+void ReplayHud::onAction(PlayLayer*, gdfwr::ReplayRing const&, cocos2d::CCPoint) {}
+}  // namespace gdfwr::ui
+
+using namespace gdfwr;
+namespace G = gdfwr::game;
+namespace F = gdfwr::fw;
+
+static int g_fail = 0, g_checks = 0;
+#define CHECK_EQ(a, b) do { g_checks++; if (!((a) == (b))) { g_fail++; std::printf("  FAIL line %d: %s == %s\n", __LINE__, #a, #b); } } while (0)
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; std::printf("  FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+// ---- the fake game: the player runs right 1 unit per tick; an obstacle kills it at `tick` unless a press was applied in [lo, hi] ----
+struct Obstacle { int tick, lo, hi; };
+struct FakeGame : PlayLayer {
+    std::vector<Obstacle> obstacles;
+    float portalX = 1000.f;
+    float x = 0;
+    int tick = 0;
+    int lastPress = -1000;               // y = ticks since the last press, up to 20: a press leaves a trace that wears off after 20 ticks (so runs can rejoin)
+    long resets = 0, stepsRun = 0;
+    int shipAtTick = -1, flipAtTick = -1;   // route: the player turns into a ship / the gravity flips at these ticks
+    int dualAtTick = -1;                    // route: dual mode starts at this tick and player 2 appears, as a ball
+    int clockChangeTick = -1;               // from this tick on a step moves the level clock by TWO ticks (a TPS bypass switched on mid-run)
+    bool endFlag = false;                   // the game's own end-of-level flag is set when the portal is reached (instead of only the position rule)
+    std::vector<std::pair<int, bool>> buttonLog;   // (world tick at the call, down)
+    bool blind = false;                     // v0.4.4: an obstacle is only found when the game's active-object list is rebuilt before every step (m_resetActiveObjects): a stand-in for the mystery
+    bool stepOnTinyDt = false;              // v0.4.4: an update() with a tiny dt still takes one step (a game whose warm-up frames are not free)
+    bool antiCheat = false;                 // v0.4.5: the game's anti-cheat check as the probe of 0.4.4 saw it: until m_damageVerified is true, every step puts the spike on the player and
+                                            // calls destroyPlayer with it, and the hazards behind the spike in the game's loop are not looked at in that step
+    int antiCheatCalls = 0;
+    std::vector<std::unique_ptr<GameObject>> objects;   // v0.4.4: the level's objects (m_objects), for the dump
+    cocos2d::CCArray objArray;
+    GJGameLevel level;
+    EndPortalObject portal;
+    PlayerObject p1, p2;
+    GameObject killer, acSpike;
+    FakeGame() {
+        m_anticheatSpike = &acSpike; acSpike.m_objectID = 8;
+        m_player1 = &p1;
+        m_endPortal = &portal;
+        m_level = &level; level.m_levelName = "Fake";
+        portal.setPositionX(portalX);
+        PlayLayer::current() = this;
+        m_started = true;
+    }
+    ~FakeGame() { PlayLayer::current() = nullptr; }
+    int labelShows = 0;                  // v0.4.6: the number the level's "Attempt N" text shows (the game writes it on every restart)
+    void resetLevelFromStart() override {
+        resets++;
+#ifndef GDFWR_STUB_NO_ATTEMPT_MEMBERS
+        m_attempts++; level.m_attempts = level.m_attempts.value() + 1; labelShows = m_attempts;   // v0.4.6: the game counts an attempt for EVERY restart
+#endif
+        x = 0; tick = 0; lastPress = -1000;
+        m_damageVerified = false;                           // v0.4.5: the real game starts every run unverified
+        m_gameState.m_levelTime = 0;
+        m_started = true;
+        m_levelEndAnimationStarted = false;
+        p1.setPositionX(x); p1.setPositionY(20); p1.m_holdingButtons.clear(); p1.m_yVelocity = 0;
+        p1.m_isShip = false; p1.m_isUpsideDown = false;
+        m_gameState.m_isDualMode = false; m_player2 = nullptr; p2.m_isBall = false;   // a restart ends dual mode
+        portal.setPositionX(portalX);
+    }
+    void startGame() override { m_started = true; }
+    int ownSeenMax = 0;                     // v0.4.5: the highest State::ownButtons that handleButton saw (the mod's own feeding raises it)
+    void handleButton(bool down, int, bool) override {
+        ownSeenMax = std::max(ownSeenMax, G::State::get().ownButtons);
+        buttonLog.push_back({tick, down});
+        p1.m_holdingButtons[1] = down;
+        if (down) { lastPress = tick; p1.m_yVelocity = 10; }
+    }
+    void die() { killer.m_objectID = 8; killer.setPosition({x + 5.f, 105.f}); G::simDestroyPlayer(this, &p1, &killer); }
+    void step() {
+        if (!m_started) return;
+        const bool seeActive = m_resetActiveObjects;
+        if (blind) m_resetActiveObjects = false;            // the game uses the flag once, as the real one does when it has rebuilt its list
+        bool shadowed = false;
+        if (antiCheat && !m_damageVerified) {                // the check is not done yet: the spike is on the player and the game asks destroyPlayer about it
+            antiCheatCalls++;
+            acSpike.setPosition({x, 105.f});
+            G::simDestroyPlayer(this, &p1, &acSpike);        // what the destroyPlayer hook does in our own run
+            shadowed = true;                                 // the real game does not go on to the hazards behind the spike in this step
+        }
+        for (auto const& o : obstacles) {
+            if (o.tick != tick) continue;
+            if (shadowed) continue;
+            if (blind && !seeActive) continue;
+            bool ok = lastPress >= o.lo && lastPress <= o.hi;
+            if (!ok) return die();
+        }
+        x += 1; tick++; stepsRun++;
+        if (tick == shipAtTick) p1.m_isShip = true;
+        if (tick == flipAtTick) p1.m_isUpsideDown = true;
+        if (tick == dualAtTick) { m_gameState.m_isDualMode = true; m_player2 = &p2; p2.m_isBall = true; p2.setPositionX(x); p2.setPositionY(20); }
+        m_gameState.m_levelTime += (clockChangeTick >= 0 && tick >= clockChangeTick) ? 2.0 / 240.0 : 1.0 / 240.0;
+        p1.setPositionX(x); p1.setPositionY(float(std::min(tick - lastPress, 20))); p1.m_yVelocity = 0;
+        if (endFlag && x >= portalX) m_levelEndAnimationStarted = true;
+    }
+    void processCommands(float, bool, bool) override { G::simPre(this, tick); step(); }          // simPre: what the processCommands hook of the mod does
+    void update(float dt) override {                                                              // as the real game: round(dt * 240) steps, each through processCommands
+        int n = int(std::lround(double(dt) * 240.0));
+        if (stepOnTinyDt && n < 1) n = 1;
+        for (int i = 0; i < n; i++) {
+            G::simPre(this, tick);
+            step();
+            if (G::State::get().sim.dead) break;
+        }
+    }
+    GameObject* addObject(int id, float ox, float oy, GameObjectType ty) {
+        auto o = std::make_unique<GameObject>();
+        o->m_objectID = id; o->setPosition({ox, oy}); o->m_objectType = ty;
+        o->m_objectRect = cocos2d::CCRect{cocos2d::CCPoint(ox - 3.4f, oy - 6.f), cocos2d::CCSize(6.8f, 13.5f)};
+        objArray.m_items.push_back(o.get());
+        objects.push_back(std::move(o));
+        m_objects = &objArray;
+        return objects.back().get();
+    }
+};
+
+struct Rig {
+    FakeGame game;
+    G::RealEngineSimulator sim{&game};
+    Rig() { auto& S = G::State::get(); S.sim.begin(); S.stepMode = G::StepMode::Direct; S.stepKick = false; S.cfg = {}; S.cfgBase = {}; }
+    ~Rig() { G::State::get().sim.end(); }
+};
+
+static std::vector<F::InputEvent> macro(std::initializer_list<std::array<int, 2>> ev) {   // {tick, press?}
+    std::vector<F::InputEvent> v;
+    uint32_t seq = 0;
+    for (auto e : ev) v.push_back(F::InputEvent{e[0], 0, e[1] ? F::Edge::Press : F::Edge::Release, seq++});
+    return v;
+}
+static F::TrialReport run(F::ISimulator& sim, std::vector<F::InputEvent> const& in, F::TrialRequest rq, uint64_t id) {
+    rq.id = id;
+    rq.inputs = &in;
+    F::TrialReport r;
+    for (int i = 0; i < 100000; i++) { r = sim.runTrial(rq); if (!r.pending) break; }
+    return r;
+}
+static F::TrialRequest full() { F::TrialRequest rq; rq.toCompletion = true; rq.wantTrace = true; rq.physFrom = 0; rq.physTo = INT_MAX; return rq; }
+
+static void testEnvironment() {
+    Rig r;
+    auto e = r.sim.environment();
+    CHECK(e.refusal.empty() && e.tpsOk && e.reportsPhysics && e.tps == 240);
+    CHECK(!e.stepMode.empty() && !e.setup.empty() && !e.hashCoverage.empty() && !e.routeCoverage.empty());
+    CHECK_EQ(e.randomTriggers, 0);
+    CHECK(e.routeCoverage.find("no orb") != std::string::npos);        // the route's limits are in every record, in words
+    CHECK(e.reportsMode);                                               // the route lists the mode each player starts in: the tap rule may read the mode of an input from it
+    long before = r.game.resets;
+    r.sim.environment();                                                // cached: no second probe
+    CHECK_EQ(r.game.resets, before);
+}
+static void testPlatformerIsRefusedBeforeAnyRestart() {
+    Rig r;
+    r.game.m_isPlatformer = true;
+    auto e = r.sim.environment();
+    CHECK(!e.refusal.empty() && e.refusal.find("Platformer") != std::string::npos);
+    CHECK_EQ(r.game.resets, 0L);                                        // the probe (which restarts the level) did not run
+}
+static void testBaselineTraceConventions() {
+    Rig r;
+    r.sim.environment();
+    auto in = macro({{5, 1}, {9, 0}});
+    auto rep = run(r.sim, in, full(), 1);
+    CHECK(rep.end == F::Termination::LevelEnd && rep.endTick == 999);
+    CHECK_EQ(rep.hashes.size(), size_t(1000));
+    CHECK_EQ(rep.samples.size(), size_t(1000));
+    CHECK_EQ(rep.physHashes.size(), size_t(1000));
+    CHECK(rep.physFrom == 0);
+    // samples[t] is the state at the START of tick t, BEFORE its inputs: x equals t, and the press of tick 5 shows only from tick 6 on
+    for (int t : {0, 1, 5, 6, 100, 999}) CHECK_EQ(rep.samples[size_t(t)].x1, float(t));
+    CHECK_EQ(rep.samples[5].y1, 20.f);                                  // not pressed yet (before the inputs of tick 5)
+    CHECK_EQ(rep.samples[6].y1, 1.f);                                   // 6 - 5
+    // the inputs: applied at the tick they are for, before that tick's step, in list order, nothing else
+    CHECK_EQ(r.game.buttonLog.size(), size_t(2));
+    CHECK(r.game.buttonLog[0] == std::make_pair(5, true) && r.game.buttonLog[1] == std::make_pair(9, false));
+    CHECK(rep.endVia == "end portal");
+    CHECK_EQ(rep.route.size(), size_t(1));                              // nothing happens on the way, but the route says which mode the player STARTS in (a cube): tick -1
+    CHECK(!rep.route.empty() && rep.route[0].kind == F::RouteKind::Mode && rep.route[0].value == 0 && rep.route[0].tick == -1 && rep.route[0].player == 0);
+    CHECK(rep.ticksSimulated == 1000 && !rep.pending);
+    // the run is the last full run, kept for the comparison with the real playback
+    CHECK(r.sim.lastFullRun().samples.size() == 1000 && !r.sim.lastFullRun().died && r.sim.lastFullRun().endTick == 999 && !r.sim.lastFullRun().setup.empty());
+}
+static void testTheGamesOwnEndFlag() {
+    Rig r;
+    r.sim.environment();
+    r.game.endFlag = true;
+    r.game.portalX = 1000.f; r.game.portal.setPositionX(1000.f);
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    CHECK(rep.end == F::Termination::LevelEnd);
+    CHECK(rep.endVia == "end animation" || rep.endVia == "game end hook");   // the game said so: not the position rule
+}
+static void testDeath() {
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.sim.environment();
+    auto in = macro({{100, 1}, {110, 0}});                              // jumps far too early
+    auto rep = run(r.sim, in, full(), 1);
+    CHECK(rep.end == F::Termination::Died && rep.deathTick == 230 && rep.diedMask == 1 && !rep.killer.empty());
+    CHECK_EQ(rep.hashes.size(), size_t(231));                           // the state at the start of tick 230 was recorded before the fatal step
+    CHECK(r.sim.lastFullRun().died && r.sim.lastFullRun().deathTick == 230);
+}
+static void testHorizonAndLimits() {
+    Rig r;
+    r.sim.environment();
+    auto in = macro({{5, 1}, {9, 0}});
+    F::TrialRequest rq; rq.horizonTick = 50;
+    auto a = run(r.sim, in, rq, 1);
+    CHECK(a.end == F::Termination::Horizon && a.endTick == 50 && a.ticksSimulated == 51);
+    F::TrialRequest lim; lim.toCompletion = true; lim.hardLimitTick = 100;      // the level is longer than that
+    auto b = run(r.sim, in, lim, 2);
+    CHECK(b.end == F::Termination::Invalid && b.invalidWhy.find("did not end") != std::string::npos);
+    F::TrialRequest snap; snap.startTick = 10;                                  // snapshot tiers are not implemented: said, not faked
+    auto c = run(r.sim, in, snap, 3);
+    CHECK(c.end == F::Termination::Invalid && c.invalidWhy.find("level start") != std::string::npos);
+}
+static void testRejoin() {
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.sim.environment();
+    auto base = macro({{165, 1}, {180, 0}});
+    auto b = run(r.sim, base, full(), 1);
+    CHECK(b.end == F::Termination::LevelEnd);
+    auto moved = macro({{164, 1}, {180, 0}});                           // one tick earlier: a different trace for 20 ticks, then the same state
+    F::TrialRequest rq;
+    rq.horizonTick = 600;
+    rq.baselineHashes = &b.hashes;
+    rq.rejoinAfterTick = 166;                                           // last changed tick 165, +1
+    rq.rejoinTicks = 10;
+    auto t = run(r.sim, moved, rq, 2);
+    CHECK(t.end == F::Termination::Rejoined && t.rejoinStart == 185);   // y = min(tick - lastPress, 20): equal from 185 (165 + 20)
+    CHECK_EQ(t.ticksSimulated, 194);                                    // it stopped after 10 equal ticks, long before the horizon
+    // a trial that does not come back never reports a rejoin
+    auto late = macro({{170, 1}, {180, 0}});
+    rq.rejoinAfterTick = 171;
+    auto d = run(r.sim, late, rq, 3);
+    CHECK(d.end == F::Termination::Died || d.end == F::Termination::Rejoined);   // 170 is inside [161, 170]: it passes, so it rejoins
+    CHECK(d.end == F::Termination::Rejoined);
+    // 171 is too late (the obstacle at tick 230 needs a press in [161, 170]). But the fake obstacle depends on `lastPress`, which the state hash does NOT
+    // cover once the y trace has worn off (tick 191): the SCREENING run rejoins the baseline and calls it a pass. This is the narrow-hash weakness (audit P2)
+    // made concrete, and the reason the edges of a window are confirmed by a run to the END of the level, which does not trust the hash:
+    auto bad = macro({{171, 1}, {180, 0}});
+    auto e = run(r.sim, bad, rq, 4);
+    CHECK(e.end == F::Termination::Rejoined);
+    F::TrialRequest toEnd; toEnd.toCompletion = true;
+    auto f = run(r.sim, bad, toEnd, 5);
+    CHECK(f.end == F::Termination::Died && f.deathTick == 230);
+}
+static void testPhysicsHashIsNotTheHeldFlag() {
+    Rig r;
+    r.sim.environment();
+    r.game.resetLevelFromStart();
+    uint64_t sHeld0 = G::stateHash(&r.game), pHeld0 = G::physicsHash(&r.game);
+    r.game.p1.m_holdingButtons[1] = true;                               // only the held flag changes
+    CHECK(G::stateHash(&r.game) != sHeld0);
+    CHECK_EQ(G::physicsHash(&r.game), pHeld0);
+    r.game.p1.setPositionY(r.game.p1.getPositionY() + 1.f);             // anything physical changes both
+    CHECK(G::physicsHash(&r.game) != pHeld0);
+}
+static void testPhysicsWindow() {
+    Rig r;
+    r.sim.environment();
+    auto in = macro({{5, 1}, {9, 0}});
+    F::TrialRequest rq; rq.horizonTick = 100; rq.physFrom = 10; rq.physTo = 14;
+    auto a = run(r.sim, in, rq, 1);
+    CHECK(a.physFrom == 10 && a.physHashes.size() == 5);
+    F::TrialRequest none; none.horizonTick = 100;
+    auto b = run(r.sim, in, none, 2);
+    CHECK(b.physFrom == -1 && b.physHashes.empty());
+    F::TrialRequest wide; wide.horizonTick = 12; wide.physFrom = 10; wide.physTo = 14;   // the run ends inside the window: only what was reached
+    auto c = run(r.sim, in, wide, 3);
+    CHECK(c.physHashes.size() == 3);
+}
+static void testRouteEvents() {
+    Rig r;
+    r.game.shipAtTick = 40; r.game.flipAtTick = 60;
+    r.sim.environment();
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    CHECK_EQ(rep.route.size(), size_t(3));
+    CHECK(rep.route.size() >= 1 && rep.route[0].kind == F::RouteKind::Mode && rep.route[0].value == 0 && rep.route[0].tick == -1 && rep.route[0].player == 0);   // the starting mode comes first: a cube
+    CHECK(rep.route.size() >= 2 && rep.route[1].kind == F::RouteKind::Mode && rep.route[1].value == 1 && rep.route[1].tick == 39 && rep.route[1].player == 0);   // tick 39's step makes the ship
+    CHECK(rep.route.size() >= 3 && rep.route[2].kind == F::RouteKind::Gravity && rep.route[2].value == 1 && rep.route[2].tick == 59);
+    // the mode of an input is what the route says: before tick 40 a cube, after it a ship (an input at tick 39 is applied BEFORE that step: still a cube)
+    {
+        const auto in = macro({{5, 1}, {9, 0}, {39, 1}, {45, 0}});
+        const auto modes = F::modesOfInputs(in, rep.route);
+        CHECK_EQ(modes.size(), size_t(4));
+        CHECK(modes[0] == 0 && modes[1] == 0 && modes[2] == 0 && modes[3] == 1);
+        CHECK(F::isTapMode(modes[2]) && !F::isTapMode(modes[3]));
+    }
+    auto again = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 2);
+    CHECK(F::routeHash(rep.route) == F::routeHash(again.route));          // the same run gives the same signature
+}
+static void testASecondPlayerThatAppearsGetsItsModeInTheRoute() {
+    Rig r;
+    r.game.dualAtTick = 30;
+    r.sim.environment();
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    int p2modes = 0, duals = 0, p1modes = 0;
+    for (const auto& e : rep.route) {
+        if (e.kind == F::RouteKind::Mode && e.player == 1) { p2modes++; CHECK(e.value == 3 && e.tick == 29); }          // player 2 appears as a ball in the step of tick 29
+        if (e.kind == F::RouteKind::Mode && e.player == 0) p1modes++;
+        if (e.kind == F::RouteKind::Dual) { duals++; CHECK(e.value == 1 && e.tick == 29); }
+    }
+    CHECK_EQ(p2modes, 1); CHECK_EQ(duals, 1); CHECK_EQ(p1modes, 1);                                                    // player 1 only has its starting mode
+    // an input of player 2 is judged by the mode the route gives it: unknown before it appeared, a ball after
+    std::vector<F::InputEvent> in = {F::InputEvent{10, 1, F::Edge::Press, 0}, F::InputEvent{29, 1, F::Edge::Release, 1}, F::InputEvent{30, 1, F::Edge::Press, 2}, F::InputEvent{40, 0, F::Edge::Press, 3}};
+    const auto modes = F::modesOfInputs(in, rep.route);
+    CHECK_EQ(modes.size(), size_t(4));
+    CHECK(modes[0] == F::kModeUnknown && modes[1] == F::kModeUnknown && modes[2] == 3 && modes[3] == 0);
+    CHECK(!F::isTapMode(modes[0]) && F::isTapMode(modes[2]) && F::isTapMode(modes[3]));
+    // a second run starts alone again (a restart ends dual mode) and gives the same route
+    auto again = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 2);
+    CHECK(F::routeHash(rep.route) == F::routeHash(again.route));
+}
+static void testSlicingGivesTheSameReport() {
+    Rig r;
+    r.game.shipAtTick = 40;
+    r.game.obstacles = {{230, 161, 170}};
+    r.sim.environment();
+    auto in = macro({{165, 1}, {180, 0}});
+    auto whole = run(r.sim, in, full(), 1);
+    r.sim.setSliceTicks(20);
+    F::TrialRequest rq = full(); rq.id = 2; rq.inputs = &in;
+    int calls = 0; F::TrialReport sliced;
+    for (; calls < 100000; calls++) { sliced = r.sim.runTrial(rq); if (!sliced.pending) break; }
+    CHECK(calls > 10);                                                   // it really answered `pending` many times
+    CHECK(sliced.end == whole.end && sliced.endTick == whole.endTick && sliced.hashes == whole.hashes && sliced.physHashes == whole.physHashes &&
+          F::routeHash(sliced.route) == F::routeHash(whole.route));
+    CHECK_EQ(r.game.buttonLog.size(), size_t(4));                       // 2 runs x 2 inputs: slicing did not apply anything twice
+}
+static void testAnAbandonedRunLeavesNothingBehind() {
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.sim.environment();
+    auto in = macro({{165, 1}, {180, 0}});
+    auto clean = run(r.sim, in, full(), 1);
+    r.sim.setSliceTicks(20);
+    F::TrialRequest rq = full(); rq.id = 2; rq.inputs = &in;
+    CHECK(r.sim.runTrial(rq).pending);                                   // a run is under way ...
+    auto other = macro({{100, 1}, {110, 0}});
+    rq.id = 3; rq.inputs = &other;                                       // ... and is abandoned for another request
+    r.sim.setSliceTicks(0);
+    auto died = run(r.sim, other, full(), 3);
+    CHECK(died.end == F::Termination::Died);
+    auto again = run(r.sim, in, full(), 4);
+    CHECK(again.end == F::Termination::LevelEnd && again.hashes == clean.hashes);   // as if the abandoned run had never happened
+}
+static void testAnInexactStepIsInvalidAndSaysWhy() {
+    Rig r;
+    r.sim.environment();
+    r.game.clockChangeTick = 30;                                         // from tick 30 on the game takes steps of 2/240 s
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    CHECK(rep.end == F::Termination::Invalid && rep.invalidTick >= 29 && rep.invalidWhy.find("240 TPS") != std::string::npos);
+    CHECK(!r.sim.lastFullRun().died);
+}
+static void testEngineMeasuresAWindowThroughTheRealAdapter() {
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    auto in = macro({{165, 1}, {180, 0}});
+    r.sim.environment();                                                 // the start-up probe restarts the level a few times; measured apart from the trials
+    const long probeResets = r.game.resets;
+    F::EngineOptions o;
+    o.canaryEvery = 25;
+    F::ResultHeader h; h.macroHash = 5;
+    F::Engine e(r.sim, in, o, h);
+    e.run();
+    auto const& res = e.result();
+    CHECK(res.complete && e.baseline() != nullptr && e.baseline()->replays == 2 && e.baseline()->endTick == 999);
+    CHECK(res.header.stepMode.size() > 0 && res.header.setup.size() > 0 && res.header.levelEndVia == "end portal");
+    CHECK_EQ(res.records.size(), size_t(2));
+    auto const& press = res.records[0];
+    // the press survives iff it lands in [161, 170]: offsets [-4, +5] around tick 165
+    CHECK((press.effective == F::IntervalSet::fromPieces({{-4, 5}})));
+    CHECK(press.status == F::Status::Exact && press.rawBasis == F::RawBasis::Counterfactual && press.raw == press.effective);
+    CHECK_EQ(press.headlineTicks(), 10);
+    CHECK(res.records[1].edge == F::Edge::Release && res.records[1].status == F::Status::AtLeast);   // nothing the release can do matters
+    CHECK(res.header.canaries >= 1);
+    // every trial the engine counted restarted the level exactly once: nothing ran that the record does not account for
+    CHECK_EQ(r.game.resets - probeResets, long(e.trials()));
+    CHECK_EQ(res.records[0].screenFalsePasses, 0u);                      // with 60 equal ticks required, the hash-blind rejoin cannot complete before the obstacle kills the run
+}
+static void testConfirmationProtectsAgainstAHashThatMissesState() {
+    // The same measurement, but screening believes a rejoin after only 10 equal ticks. The hash does not cover `lastPress`, so every press that is too
+    // late "rejoins" and passes screening; only the runs to the END of the level know better. The window must still be exactly right.
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    auto in = macro({{165, 1}, {180, 0}});
+    F::EngineOptions o;
+    o.canaryEvery = 0;
+    o.search.rejoinTicks = 10;
+    F::Engine e(r.sim, in, o, F::ResultHeader{});
+    e.run();
+    auto const& press = e.result().records[0];
+    CHECK((press.effective == F::IntervalSet::fromPieces({{-4, 5}})) && press.status == F::Status::Exact);
+    CHECK(press.screenFalsePasses >= 1);                                 // screening WAS fooled ...
+    CHECK(press.toCompletion);                                           // ... and the runs to the end of the level caught it
+    bool demoted = false;
+    for (auto const& m : press.samples) if (m.flags & F::SampleFlag::ScreenFalsePass) demoted = true;
+    CHECK(demoted);
+}
+
+
+// ---- v0.4.4: the probe (game side) against the fake game ------------------------------------------------------------------------------------------------------------------
+// What these tests prove: the text of a dump has what it must have and leaves out what it must leave out; the real-playback recorder keeps its window and the
+// ticks before a death; the probe runs every set-up, compares with the real death with the core's rules, adopts the right one, saves it, puts everything back,
+// and writes the file. What they cannot prove: that the game's members mean what their names say (the dump shows them; nothing decides on them).
+static std::string slurp(std::filesystem::path const& p) { std::ifstream f(p, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); return ss.str(); }
+static bool has(std::string const& t, char const* x) { return t.find(x) != std::string::npos; }
+
+static void testProbeDumpHasTheCollisionMachineryAndLeavesOutTheRest() {
+    Rig r;
+    r.sim.environment();
+    FakeGame& g = r.game;
+    g.resetLevelFromStart();
+    GameObject* spike = g.addObject(8, 30.f, 22.f, GameObjectType::Hazard);         // near, a hazard
+    GameObject* block = g.addObject(1, 20.f, 22.f, GameObjectType::Solid);          // near, a solid
+    g.addObject(99, 25.f, 22.f, GameObjectType::Decoration);                         // near, decoration: left out
+    g.addObject(8, 500.f, 22.f, GameObjectType::Hazard);                             // far: left out
+    g.addObject(8, 30.f, 400.f, GameObjectType::Hazard);                             // far above: left out
+    g.m_hazardCollisionObjects = {spike}; g.m_hazardCollisionObjectsCount = 1;
+    g.m_activeObjects = {spike, block}; g.m_activeObjectsCount = 2;
+    g.m_solidCollisionObjects = {block, spike, spike}; g.m_solidCollisionObjectsCount = 1;   // only the first <count> entries are valid
+    auto* cell = new std::vector<GameObject*>{spike};                                // the section grid: the spike is in cell (2,1)
+    g.m_sections.resize(3);
+    g.m_sections[2] = new std::vector<std::vector<GameObject*>*>{nullptr, cell};
+    g.m_sectionSizes.resize(3);
+    g.m_sectionSizes[2] = new std::vector<int>{0, 1};
+    g.m_ignoreDamage = true; g.m_resetActiveObjects = true; g.m_leftSectionIndex = 4;
+    g.m_damageVerified = true;
+    std::string d;
+    G::probeDumpTick(&g, 7, "TEST", false, true, d);
+    CHECK(d.rfind("T7 TEST clk=0.000 half=0 last=1 p1=(0.0000,20.0000)", 0) == 0);
+    CHECK(has(d, " ignoreDamage=1") && has(d, " resetActiveObjects=1") && has(d, " leftSectionIndex=4") && has(d, " damageVerified=1"));
+    CHECK(has(d, " hz[n=1 x=30..30]") && has(d, " ac[n=2 x=20..30]") && has(d, " so[n=1 x=20..20]"));   // so: the count (1) limits the list
+    CHECK(has(d, "  o id=8 ty=2 pos=(30.000,22.000) rect=(26.600,16.000,6.800,13.500)"));
+    CHECK(has(d, " hz=1 ac=1 so=0 sec=(2,1) ne=none"));                                // the hazard: in the hazard list, the active list, not the solid list (beyond the count), in grid cell (2,1)
+    CHECK(has(d, "  o id=1 ty=0 pos=(20.000,22.000)") && has(d, " hz=0 ac=1 so=1 sec=none ne=none"));
+    CHECK(d.find("id=8 ") < d.find("id=1 "));                                          // hazards first
+    CHECK(!has(d, "id=99") && !has(d, "pos=(500") && !has(d, "pos=(30.000,400"));      // decoration, far, high: left out
+    CHECK(!has(d, "KILLER"));
+    // the death: the object that killed is listed first, even when it is decoration or far
+    std::string dd;
+    GameObject* far = g.addObject(8, 700.f, 22.f, GameObjectType::Hazard);
+    G::probeDumpDeath(&g, &g.p1, far, 7, "TEST", dd);
+    CHECK(dd.rfind("DEATH TEST at tick 7: destroyPlayer was called with this object (listed first, KILLER); player at (0.0000, 20.0000)\n", 0) == 0);
+    CHECK(has(dd, "  o id=8 KILLER ty=2 pos=(700.000,22.000)"));
+    std::string d0;
+    G::probeDumpDeath(&g, &g.p1, nullptr, 7, "TEST", d0);
+    CHECK(has(d0, "destroyPlayer was called with no object"));
+    // the members line says which members this build has (all of them in the stub)
+    auto m = G::probeMembersLine();
+    CHECK(has(m, "m_hazardCollisionObjects=yes") && has(m, "m_sections=yes") && has(m, "m_objectRect=yes") && has(m, "m_anticheatSpike=yes") && !has(m, "=NO"));
+    for (auto* c : g.m_sections) if (c) { for (auto* y : *c) delete y; delete c; }
+    for (auto* c : g.m_sectionSizes) delete c;
+}
+
+static void testProbeRealRecorderKeepsItsWindowAndTheTicksBeforeADeath() {
+    auto& S = G::State::get();
+    FakeGame g;
+    g.addObject(8, 30.f, 22.f, GameObjectType::Hazard);                     // an object near the player: the window lists it, the ticks outside the window do not
+    S.probe.reset();
+    G::probeRealTick(&g, 5, false, true);                                   // not armed: nothing
+    CHECK(S.probe.text.empty() && S.probe.ring.empty());
+    S.probe.armed = true; S.probe.from = 3; S.probe.to = 5;
+    for (int t = 0; t < 12; t++) G::probeRealTick(&g, t, false, true);
+    CHECK(!has(S.probe.text, "T2 REAL") && has(S.probe.text, "T3 REAL") && has(S.probe.text, "T5 REAL") && !has(S.probe.text, "T6 REAL"));   // the window only
+    CHECK(has(S.probe.text, "  o id=8 ty=2 pos=(30.000,22.000)"));        // inside the window: with the objects near the player
+    CHECK(!has(S.probe.ring.back().second, "  o id=") && has(S.probe.ring.back().second, "T11 REAL"));   // outside it: the cheap form (the ring keeps the last ticks of ANY playback)
+    CHECK_EQ(S.probe.ring.size(), size_t(9));                               // ticks 3..11 (before `from` nothing is taken)
+    for (int t = 12; t < 40; t++) G::probeRealTick(&g, t, t % 2 == 1, true);
+    CHECK_EQ(S.probe.ring.size(), size_t(16));                              // the last 16
+    CHECK(has(S.probe.ring.back().second, "T39 REAL clk=0.000 half=1 last=1"));
+    G::probeRealDeath(&g, &g.p1, &g.killer);
+    CHECK(S.probe.deathDone && S.probe.ring.empty());
+    CHECK(has(S.probe.text, "the REAL playback DIED") && has(S.probe.text, "T24 REAL") && has(S.probe.text, "T39 REAL") && !has(S.probe.text, "T23 REAL"));
+    CHECK(has(S.probe.text, "DEATH REAL at tick 0: destroyPlayer was called with this object"));
+    const size_t n = S.probe.text.size();
+    G::probeRealDeath(&g, &g.p1, &g.killer);                                // only the first death of a playback
+    CHECK_EQ(S.probe.text.size(), n);
+    G::probeRealTick(&g, 50, false, true);                                  // nothing more after the death
+    CHECK_EQ(S.probe.text.size(), n);
+    G::probeRealDisarm();
+    CHECK(!S.probe.armed && S.probe.text.size() == n);                      // the text stays
+    S.probe.reset();
+    // arming: needs a document, obeys the setting "probe-enabled", and takes its window from the first input of the macro that is played
+    S.file.reset();
+    S.replay.events.clear();
+    G::probeRealArm();
+    CHECK(!S.probe.armed);                                                  // no document
+    GdfwrFile doc;
+    doc.level.levelId = 77;
+    S.file = doc;
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    G::probeRealArm();
+    CHECK(!S.probe.armed && S.probe.text.empty());                          // the setting is off: nothing is recorded
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    gdfwr::Event ev;
+    ev.editedTick = 100;
+    S.replay.events = {ev};
+    G::probeRealArm();
+    CHECK(S.probe.armed && S.probe.firstInput == 100 && S.probe.from == 96 && S.probe.to == 145 && S.probe.levelId == 77);
+    CHECK(has(S.probe.text, "first input at tick 100, window of ticks 96 to 145"));
+    S.probe.adopted = 6;
+    G::probeRealArm();                                                      // re-arming starts the text again, but the adopted silent set-up is not about this playback
+    CHECK(S.probe.armed && S.probe.adopted == 6 && S.probe.deathDone == false);
+    S.probe.adopted = 0;
+    S.probe.reset();
+    S.replay.events.clear();
+    S.file.reset();
+}
+
+static GdfwrFile probeFile() { GdfwrFile f; f.level.name = "Fake"; f.level.levelId = 0; return f; }
+static void realDied(GdfwrFile const& f, int tick, int id, float x, float y) {
+    auto& tr = G::State::get().trace;
+    tr = RealTrace{};
+    tr.begin(computeMacroHash(f.macro), f.level.levelId, f.level.name, 2);
+    tr.beginCall(0, 0.0, 1.f / 240.f, 1.f, 0, Sample{});
+    tr.noteKillObject(true, id, x, y);
+    tr.noteKill(tick, "Killed by: object id " + std::to_string(id) + " at (" + std::to_string(int(x)) + ", " + std::to_string(int(y)) + "); player at (230, 20).");
+    tr.finish(TraceEnd::Died);
+}
+static std::filesystem::path scratchDir(char const* name) {
+    auto d = std::filesystem::temp_directory_path() / name;
+    std::filesystem::remove_all(d);
+    std::filesystem::create_directories(d);
+    std::filesystem::current_path(d);                                        // the probe file goes to recordingsDir() = "gdfwr" relative to here (the stub's save dir is empty)
+    return d;
+}
+
+static void testProbeFindsTheSetUpThatReproducesARealDeath() {
+    auto dir = scratchDir("gdfwr_probe_test_a");
+    G::probeSetAdopted(0, 0);
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.game.blind = true;                                                     // the silent game does not see the obstacle unless the active list is rebuilt before every step
+    r.sim.environment();
+    auto in = macro({{100, 1}, {110, 0}});                                   // far too early: the real game dies at tick 230 on the obstacle
+    auto file = probeFile();
+    realDied(file, 230, 8, 235.f, 105.f);                                    // what FakeGame::die() reports: object id 8 at (x + 5, 105) with x = 230
+    auto& S = G::State::get();
+    const G::SilentCfg usedBefore = S.cfg;
+    auto res = G::runProbe(&r.game, in, file, S.cfgBase, "test set-up");
+    CHECK(res.ran && res.whyNot.empty());
+    auto const& rows = res.report.rows;
+    CHECK_EQ(rows.size(), size_t(G::kProbeVariantCount));
+    CHECK(rows.size() == size_t(G::kProbeVariantCount) && rows[0].id == 0 && !rows[0].macro.died && rows[0].macro.ticks == 271);       // as set: blind, no death up to the horizon (death tick 230 + 40)
+    CHECK(res.report.real.available && res.report.real.died && res.report.real.deathTick == 230 && res.report.real.killerId == 8);
+    for (auto const& row : rows) {
+        const bool resetsActive = row.id == 6 || row.id == 11;
+        CHECK(row.macro.ran && row.noClick.ran);
+        CHECK_EQ(row.macro.died, resetsActive);                               // only the set-ups that rebuild the active list see the obstacle
+        CHECK_EQ(row.noClick.died, resetsActive);
+        if (resetsActive) CHECK(row.macro.deathTick == 230 && row.macro.hasKiller && row.macro.killerId == 8 && std::fabs(row.macro.killerX - 235.f) < 0.01f);
+        CHECK_EQ(row.adoptable, row.id >= 1 && row.id <= 11);
+    }
+    CHECK_EQ(res.adoptedId, 6);                                               // the first adoptable one that reproduces it (11 would too, later)
+    CHECK_EQ(G::probeAdoptedFor(0), 6);                                       // saved for this level
+    CHECK_EQ(S.probe.adopted, 6);
+    CHECK(S.cfg == usedBefore && !S.feed.on);                                 // everything is put back as Analyze had it
+    CHECK(!res.report.silentDump.empty() && has(res.report.silentDump, "T96 SILENT") && has(res.report.silentDump, "T145 SILENT") && !has(res.report.silentDump, "T146 SILENT"));   // window [first - 4, first + 45]
+    CHECK(res.report.realDump.empty());                                       // no recording of a real playback was made in this test
+    CHECK(res.fileName.size() > 10 && has(res.fileName, "_probe.txt") && res.fileError.empty());
+    const std::string text = slurp(std::filesystem::path("gdfwr") / res.fileName);
+    CHECK(has(text, "GDFWR probe report") && has(text, "[6] the active-object list rebuilt in every step") && has(text, "-> REPRODUCES the real death") && has(text, "ADOPTED: set-up [6]"));
+    CHECK(has(text, "Members of this game / SDK") && has(text, "press 100, release 110"));
+    bool says = false;
+    for (auto const& l : res.lines) if (l.find("reproduces the real death. It is now used") != std::string::npos) says = true;
+    CHECK(says);
+    // a second probe with the adopted set-up already in use: row 0 reproduces, so nothing new is adopted and the saved one stays
+    S.cfg = G::probeVariantCfg(6, S.cfgBase);
+    auto again = G::runProbe(&r.game, in, file, S.cfgBase, "test set-up");
+    CHECK(again.report.rows[0].macro.died && again.report.rows[0].macro.deathTick == 230);
+    CHECK_EQ(again.adoptedId, 0);
+    CHECK_EQ(G::probeAdoptedFor(0), 6);
+    CHECK(S.cfg.resetActive);                                                 // still the adopted set-up: the probe puts back what it found
+    // the other set-ups are made from the user's settings (cfgBase), never stacked on the adopted one: with the adopted set-up underneath they would ALL see the obstacle
+    for (auto const& row : again.report.rows) CHECK_EQ(row.macro.died, row.id == 0 || row.id == 6 || row.id == 11);
+    G::probeSetAdopted(0, 0);
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+static void testProbeAdoptionRespectsItsSettingAndNeverAdoptsWithoutARealDeath() {
+    auto dir = scratchDir("gdfwr_probe_test_b");
+    G::probeSetAdopted(0, 0);
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.game.blind = true;
+    r.sim.environment();
+    auto in = macro({{100, 1}, {110, 0}});
+    auto file = probeFile();
+    auto& S = G::State::get();
+    // 1. the setting is off: the set-up that matched is reported, not saved
+    geode::Mod::stubBools()["silent-use-adopted"] = false;
+    realDied(file, 230, 8, 235.f, 105.f);
+    auto a = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK_EQ(a.adoptedId, 6);                                                 // found ...
+    CHECK_EQ(G::probeAdoptedFor(0), 0);                                       // ... but not saved, and not used
+    CHECK(has(slurp(std::filesystem::path("gdfwr") / a.fileName), "was NOT saved"));
+    geode::Mod::stubBools()["silent-use-adopted"] = true;
+    // 2. the real playback did not die: nothing to compare with, nothing adopted; the no-input runs are still made
+    auto& tr = S.trace;
+    tr = RealTrace{};
+    tr.begin(computeMacroHash(file.macro), 0, "Fake", 2);
+    tr.beginCall(0, 0.0, 1.f / 240.f, 1.f, 0, Sample{});
+    tr.finish(TraceEnd::Completed);
+    auto b = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK_EQ(b.adoptedId, 0);
+    CHECK(b.report.real.available && !b.report.real.died);
+    CHECK(!b.report.rows[1].macro.ran && b.report.rows[1].macro.whyNot.find("did not die") != std::string::npos);   // the macro is only run when there is a real death to compare with
+    CHECK(b.report.rows[0].macro.ran);                                        // except as set (it gives the silent dump)
+    CHECK(b.report.rows[6].noClick.ran && b.report.rows[6].noClick.died && !b.report.rows[0].noClick.died);          // the no-input runs show which set-up sees the obstacle
+    CHECK_EQ(G::probeAdoptedFor(0), 0);
+    // 3. no real playback at all (another macro): same
+    tr = RealTrace{};
+    auto c = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK_EQ(c.adoptedId, 0);
+    CHECK(!c.report.real.available && has(c.report.real.note, "no usable real playback"));
+    // 4. a game where nothing is wrong: the set-up Analyze uses reproduces the death, nothing is adopted
+    r.game.blind = false;
+    realDied(file, 230, 8, 235.f, 105.f);
+    auto d = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK(d.report.rows[0].macro.died && d.report.rows[0].macro.deathTick == 230);
+    CHECK_EQ(d.adoptedId, 0);
+    for (auto const& row : d.report.rows) CHECK(row.macro.ran && row.macro.died && row.macro.deathTick == 230);   // all 14, the hook-fed ones too (1 step and 4 steps per update())
+    // 5. a real death at another tick than any silent run: none matches
+    realDied(file, 229, 8, 235.f, 105.f);
+    auto e = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK_EQ(e.adoptedId, 0);
+    CHECK(has(slurp(std::filesystem::path("gdfwr") / e.fileName), "Nothing adopted: no set-up reproduced the real death."));
+    G::probeSetAdopted(0, 0);
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+static void testProbeUsesTheRecordingOfTheRealPlaybackOnlyForTheSameMacro() {
+    auto dir = scratchDir("gdfwr_probe_test_c");
+    Rig r;
+    r.game.obstacles = {{230, 161, 170}};
+    r.sim.environment();
+    auto in = macro({{100, 1}, {110, 0}});
+    auto file = probeFile();
+    auto& S = G::State::get();
+    realDied(file, 230, 8, 235.f, 105.f);
+    S.probe.reset();
+    S.probe.text = "REAL RECORDING\n"; S.probe.macroHash = computeMacroHash(file.macro); S.probe.levelId = 0;
+    auto a = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK_EQ(a.report.realDump, std::string("REAL RECORDING\n"));
+    CHECK(has(slurp(std::filesystem::path("gdfwr") / a.fileName), "---- REAL playback ----\nREAL RECORDING"));
+    S.probe.macroHash ^= 1;                                                   // a recording of another macro
+    auto b = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK(b.report.realDump.empty());
+    bool noted = false;
+    for (auto const& n : b.report.notes) if (n.find("another macro or level") != std::string::npos) noted = true;
+    CHECK(noted);
+    S.probe.reset();
+    // a game that is not held by the analysis is never probed
+    S.sim.end();
+    auto c = G::runProbe(&r.game, in, file, S.cfgBase, "x");
+    CHECK(!c.ran && !c.whyNot.empty());
+    S.sim.begin();
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+static void testProbeKnobsAreAppliedAndAWarmUpThatMovesTheLevelIsRefused() {
+    Rig r;
+    r.sim.environment();
+    auto& S = G::State::get();
+    FakeGame& g = r.game;
+    // a default set-up calls nothing of it
+    S.cfg = {};
+    long uas = g.updateAllObjectSectionCalls; int pv = g.preUpdateVisibilityCalls;
+    G::restartForSim(&g);
+    for (int i = 0; i < 3; i++) G::stepTick(&g);
+    CHECK(g.updateAllObjectSectionCalls == uas && g.preUpdateVisibilityCalls == pv && !S.warmupBad);
+    // the sections are rebuilt once per restart
+    S.cfg = {}; S.cfg.rebuildSections = true;
+    uas = g.updateAllObjectSectionCalls;
+    G::restartForSim(&g);
+    CHECK_EQ(g.updateAllObjectSectionCalls - uas, 1);
+    // visibility is updated before every step
+    S.cfg = {}; S.cfg.visEachTick = true;
+    G::restartForSim(&g);
+    pv = g.preUpdateVisibilityCalls; int uv = g.updateVisibilityCalls;
+    for (int i = 0; i < 5; i++) G::stepTick(&g);
+    CHECK_EQ(g.preUpdateVisibilityCalls - pv, 5);
+    CHECK_EQ(g.updateVisibilityCalls - uv, 5);
+    // the active list is flagged for a rebuild, and ignore-damage is forced off, before every step
+    S.cfg = {}; S.cfg.resetActive = true; S.cfg.forceDamage = true;
+    g.m_resetActiveObjects = false; g.m_ignoreDamage = true;
+    G::stepTick(&g);
+    CHECK(g.m_resetActiveObjects && !g.m_ignoreDamage);
+    // warm-up frames: they take no physics step in a game that rounds a tiny dt to nothing ...
+    S.cfg = {}; S.cfg.warmup = 4;
+    G::restartForSim(&g);
+    CHECK(!S.warmupBad && g.tick == 0 && g.x == 0.f);
+    // ... and a game that does take a step on them is detected, and a probe run in that set-up is not made
+    g.stepOnTinyDt = true;
+    G::restartForSim(&g);
+    CHECK(S.warmupBad);
+    auto dir = scratchDir("gdfwr_probe_test_d");
+    auto file = probeFile();
+    realDied(file, 230, 8, 235.f, 105.f);
+    auto in = macro({{100, 1}, {110, 0}});
+    S.cfg = {};
+    auto res = G::runProbe(&g, in, file, S.cfgBase, "x");
+    CHECK(res.report.rows[8].macro.ran == false && res.report.rows[8].macro.whyNot.find("warm-up frame took a physics step") != std::string::npos);
+    CHECK(!res.report.rows[0].macro.whyNot.size());                           // the others ran
+    g.stepOnTinyDt = false;
+    S.cfg = {};
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+// v0.4.6: the game counts an attempt for every restart of the level. The silent replay restarts the level once per trial, so an Analyze of 300 trials added 300
+// attempts to the level. A simulated run is not an attempt: the counters (and the level's text) end where they were.
+static void testSimulatedRestartsAndTheFinalRestartAreNotAttempts() {
+#ifndef GDFWR_STUB_NO_ATTEMPT_MEMBERS
+    Rig r;
+    r.sim.environment();                                                // the probe restarts the level a few times
+    r.game.m_attempts = 100; r.game.level.m_attempts = 100; r.game.labelShows = 100;
+    r.game.resetLevelFromStart();                                       // a restart of the game itself IS counted (this is what the guard has to undo)
+    CHECK_EQ(r.game.m_attempts, 101);
+    CHECK_EQ(r.game.level.m_attempts.value(), 101);
+    r.game.m_attempts = 100; r.game.level.m_attempts = 100;
+    const long before = r.game.resets;
+    auto in = macro({{5, 1}, {9, 0}});
+    for (int i = 0; i < 7; i++) run(r.sim, in, full(), uint64_t(10 + i));
+    CHECK(r.game.resets - before >= 7);                                 // the game really was restarted for every run
+    CHECK_EQ(r.game.m_attempts, 100);                                   // ... and not one of the restarts was counted
+    CHECK_EQ(r.game.level.m_attempts.value(), 100);
+    // the analysis ends with one restart that shows the level again (GameLock::release): not counted either, and the level's text reads what it read before
+    r.game.labelShows = 100;
+    {
+        G::GameLock lock(&r.game);
+        run(r.sim, in, full(), 99);
+        CHECK_EQ(r.game.m_attempts, 100);
+        lock.release(true);
+    }
+    CHECK_EQ(r.game.m_attempts, 100);
+    CHECK_EQ(r.game.level.m_attempts.value(), 100);
+    CHECK_EQ(r.game.labelShows, 100);
+    // readAttempts / writeAttempts see exactly the two counters
+    auto c = G::readAttempts(&r.game);
+    CHECK(c.havePlayLayer && c.haveLevel && c.playLayer == 100 && c.level == 100);
+    c.playLayer = 7; c.level = 9;
+    G::writeAttempts(&r.game, c);
+    CHECK_EQ(r.game.m_attempts, 7);
+    CHECK_EQ(r.game.level.m_attempts.value(), 9);
+#else
+    // a game whose bindings have no attempt counters: nothing to keep, and nothing breaks
+    Rig r;
+    r.sim.environment();
+    auto in = macro({{5, 1}, {9, 0}});
+    run(r.sim, in, full(), 1);
+    const auto c = G::readAttempts(&r.game);
+    CHECK(!c.havePlayLayer && !c.haveLevel);
+#endif
+}
+static void testTheGameLockAppliesAnAdoptedSetUpAndTheSetUpTextSaysSo() {
+    G::probeSetAdopted(0, 0);
+    auto& S = G::State::get();
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK_EQ(S.probe.adopted, 0);
+        CHECK(!S.cfg.resetActive);
+        CHECK(G::describeSetup().find("ADOPTED") == std::string::npos);
+    }
+    G::probeSetAdopted(0, 6);
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK_EQ(S.probe.adopted, 6);
+        CHECK(S.cfg.resetActive && !S.cfgBase.resetActive);                    // the set-up in use has it, the user's own does not
+        const std::string t = G::describeSetup();
+        CHECK(has(t, "ADOPTED silent set-up 6") && has(t, "active-object list"));
+    }
+    CHECK_EQ(S.probe.adopted, 0);                                              // gone with the lock
+    CHECK(!S.cfg.resetActive);
+    geode::Mod::stubBools()["silent-use-adopted"] = false;                            // the setting turns it off
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK_EQ(S.probe.adopted, 0);
+        CHECK(!S.cfg.resetActive);
+    }
+    geode::Mod::stubBools()["silent-use-adopted"] = true;
+    G::probeSetAdopted(0, 12);                                                 // a measurement-only variant is never adopted, whatever was saved
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK_EQ(S.probe.adopted, 0);
+    }
+    G::probeSetAdopted(0, 0);
+}
+
+static void testProbeVariantTable() {
+    CHECK(std::string(G::probeVariantName(0)).find("as set") == 0);
+    for (int i = 0; i < G::kProbeVariantCount; i++) CHECK(std::string(G::probeVariantName(i)) != "?");
+    CHECK(std::string(G::probeVariantName(G::kProbeVariantCount)) == "?");
+    G::SilentCfg base;
+    CHECK(G::probeVariantCfg(0, base) == base && G::probeVariantCfg(12, base) == base && G::probeVariantCfg(13, base) == base);
+    for (int i = 1; i <= 11; i++) CHECK(!(G::probeVariantCfg(i, base) == base));            // every adoptable variant changes something
+    CHECK(G::probeVariantCfg(2, base).practiceOff == !base.practiceOff && G::probeVariantCfg(1, base).actionClock == !base.actionClock);
+    CHECK(G::probeVariantCfg(8, base).warmup == 4 && G::probeVariantCfg(9, base).warmup == 64);
+    auto v11 = G::probeVariantCfg(11, base);
+    CHECK(v11.rebuildSections && v11.resetActive && v11.visEachTick && !v11.forceDamage);
+    // a variant is made from the user's own settings, never on top of another variant
+    G::SilentCfg mine; mine.syncHold = true;
+    CHECK(G::probeVariantCfg(5, mine).syncHold && G::probeVariantCfg(5, mine).rebuildSections);
+    for (int i = 0; i < G::kProbeVariantCount; i++) CHECK_EQ(G::probeVariantAdoptable(i), i >= 1 && i <= 11);
+}
+
+// ---- v0.4.5: the anti-cheat spike ---------------------------------------------------------------------------------------------------------
+static void testTheAntiCheatCheckIsMarkedAsPassedAndNoHazardStaysHidden() {
+    auto& S = G::State::get();
+    // an obstacle at tick 100 that kills the player unless a press was applied 5..20 ticks before it; the macro never presses before it: the real game dies at tick 100
+    auto runIt = [&](bool verify, int* calls, int* ignored) {
+        Rig r;
+        r.sim.environment();
+        r.game.antiCheat = true;
+        r.game.obstacles = {{100, 5, 20}};
+        S.cfg.verifyAnticheat = verify;
+        auto rep = run(r.sim, macro({{200, 1}, {205, 0}}), full(), 1);
+        if (calls) *calls = r.game.antiCheatCalls;
+        if (ignored) *ignored = S.sim.ignoredAnticheat;
+        S.cfg = {};
+        return rep;
+    };
+    int calls = 0, ignored = 0;
+    auto good = runIt(true, &calls, &ignored);
+    CHECK(good.end == F::Termination::Died && good.deathTick == 100);   // the first call marks the check as passed: the obstacle is seen at its tick, as in the real game
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(ignored, 1);
+    auto old = runIt(false, &calls, &ignored);                           // the 0.4.4 rule: the call is swallowed, the game asks again in every step and the obstacle stays hidden
+    CHECK(old.end != F::Termination::Died);
+    CHECK(calls >= 100 && ignored >= 100);
+}
+static void testTheAntiCheatKnobIsReadFromTheSettingAndNamedInTheSetUp() {
+    auto& S = G::State::get();
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK(S.cfgBase.verifyAnticheat && S.cfg.verifyAnticheat);                    // default on
+        CHECK(has(G::describeSetup(), "anti-cheat check marked as passed"));
+    }
+    geode::Mod::stubBools()["silent-anticheat-verify"] = false;
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK(!S.cfgBase.verifyAnticheat && !S.cfg.verifyAnticheat);
+        CHECK(has(G::describeSetup(), "the 0.4.4 rule"));
+        CHECK(has(G::describeCfg(S.cfg, G::SilentCfg{}), "the 0.4.4 rule"));        // against a base with the default, it is the knob that differs
+    }
+    geode::Mod::stubBools()["silent-anticheat-verify"] = true;
+    CHECK(G::describeCfg(G::SilentCfg{}, G::SilentCfg{}) == "as set");
+    CHECK(!(G::SilentCfg{} == [] { G::SilentCfg c; c.verifyAnticheat = false; return c; }()));
+}
+
+// ---- v0.4.5: a playback and an analysis belong to the macro alone ---------------------------------------------------------------------------
+static void testForeignButtonChangesAreDroppedWhileTheGameIsOurs() {
+    auto& S = G::State::get();
+    S.replay = G::ReplayState{};
+    S.sim.end();
+    CHECK(!G::foreignButtonChange());                          // nothing runs: the game's own clicks are the player's
+    S.replay.active = true;
+    CHECK(G::foreignButtonChange());                           // a playback runs: a click of the user is not the macro's
+    {
+        G::OwnButton own;
+        CHECK(!G::foreignButtonChange());                      // the mod's own feeding goes through
+        { G::OwnButton again; CHECK(!G::foreignButtonChange()); }
+        CHECK(!G::foreignButtonChange());                      // nesting does not end it early
+    }
+    CHECK(G::foreignButtonChange() && S.ownButtons == 0);
+    S.replay.active = false;
+    S.sim.begin();
+    CHECK(G::foreignButtonChange());                           // an analysis runs
+    S.sim.end();
+    CHECK(!G::foreignButtonChange());
+    S.replay = G::ReplayState{};
+}
+static void testTheAnalysisFeedsItsInputsAsOwnButtonsAndTheGameLockCountsTheDroppedOnes() {
+    Rig r;
+    r.sim.environment();
+    auto& S = G::State::get();
+    S.blockedButtons = 7;
+    r.game.buttonLog.clear();
+    r.game.ownSeenMax = 0;
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    CHECK(rep.end == F::Termination::LevelEnd);
+    CHECK_EQ(r.game.buttonLog.size(), size_t(2));
+    CHECK_EQ(r.game.ownSeenMax, 1);                            // while the game applied the macro's inputs, they were the mod's own ...
+    CHECK_EQ(S.ownButtons, 0);                                 // ... and it is down again afterwards
+    {
+        FakeGame g;
+        G::GameLock lock(&g);
+        CHECK_EQ(S.blockedButtons, uint64_t(0));               // a new analysis counts the dropped changes from zero
+    }
+}
+static void testResumingDuringAPlaybackPutsTheMacrosHoldBack() {
+    auto& S = G::State::get();
+    FakeGame g;
+    S.replay = G::ReplayState{};
+    S.replay.active = true;
+    auto ev = [](int tick, bool press, int player) { gdfwr::Event e; e.tick = e.editedTick = tick; e.type = press ? gdfwr::EventType::Press : gdfwr::EventType::Release; e.player = uint8_t(player); return e; };
+    S.replay.events = {ev(5, true, 0), ev(9, false, 0), ev(20, true, 0), ev(40, false, 0)};
+    S.replay.next = 3;                                         // the press at 20 was fed, its release was not: the macro holds
+    g.p1.m_holdingButtons[1] = false;                          // the pause released it
+    G::replayResync(&g);
+    CHECK(G::holding(&g.p1));
+    S.replay.next = 4;                                         // after the release the macro does not hold
+    g.p1.m_holdingButtons[1] = true;                           // (a stale hold)
+    G::replayResync(&g);
+    CHECK(!G::holding(&g.p1));
+    S.replay.next = 0;                                         // nothing fed yet
+    g.p1.m_holdingButtons[1] = true;
+    G::replayResync(&g);
+    CHECK(!G::holding(&g.p1));
+    S.replay.active = false;
+    g.p1.m_holdingButtons[1] = true;
+    G::replayResync(&g);                                       // no playback: nothing is touched
+    CHECK(G::holding(&g.p1));
+    S.replay = G::ReplayState{};
+}
+
+int main() {
+    testEnvironment();
+    testPlatformerIsRefusedBeforeAnyRestart();
+    testBaselineTraceConventions();
+    testTheGamesOwnEndFlag();
+    testDeath();
+    testHorizonAndLimits();
+    testRejoin();
+    testPhysicsHashIsNotTheHeldFlag();
+    testPhysicsWindow();
+    testRouteEvents();
+    testASecondPlayerThatAppearsGetsItsModeInTheRoute();
+    testSlicingGivesTheSameReport();
+    testAnAbandonedRunLeavesNothingBehind();
+    testAnInexactStepIsInvalidAndSaysWhy();
+    testEngineMeasuresAWindowThroughTheRealAdapter();
+    testConfirmationProtectsAgainstAHashThatMissesState();
+    testProbeDumpHasTheCollisionMachineryAndLeavesOutTheRest();
+    testProbeRealRecorderKeepsItsWindowAndTheTicksBeforeADeath();
+    testProbeFindsTheSetUpThatReproducesARealDeath();
+    testProbeAdoptionRespectsItsSettingAndNeverAdoptsWithoutARealDeath();
+    testProbeUsesTheRecordingOfTheRealPlaybackOnlyForTheSameMacro();
+    testProbeKnobsAreAppliedAndAWarmUpThatMovesTheLevelIsRefused();
+    testSimulatedRestartsAndTheFinalRestartAreNotAttempts();
+    testTheGameLockAppliesAnAdoptedSetUpAndTheSetUpTextSaysSo();
+    testProbeVariantTable();
+    testTheAntiCheatCheckIsMarkedAsPassedAndNoHazardStaysHidden();
+    testTheAntiCheatKnobIsReadFromTheSettingAndNamedInTheSetUp();
+    testForeignButtonChangesAreDroppedWhileTheGameIsOurs();
+    testTheAnalysisFeedsItsInputsAsOwnButtonsAndTheGameLockCountsTheDroppedOnes();
+    testResumingDuringAPlaybackPutsTheMacrosHoldBack();
+    std::printf("\n%d checks, %d failed\n", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

@@ -1,0 +1,350 @@
+// SYNTAX-CHECK STUB. Mirrors only the part of the Geode 6 / GD 2.2091 API that the GDFWR glue code uses, to catch typos and
+// type errors in OUR code. It is NOT the real SDK and proves nothing about binding names.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <unordered_set>
+#include <vector>
+#include <asp/fs/Path.hpp>
+
+namespace cocos2d {
+struct CCPoint { float x = 0, y = 0; CCPoint() = default; CCPoint(float a, float b) : x(a), y(b) {} };
+struct CCSize { float width = 0, height = 0; CCSize() = default; CCSize(float a, float b) : width(a), height(b) {} };
+struct CCRect { CCPoint origin; CCSize size; CCRect() = default; CCRect(float x, float y, float w, float h) : origin(x, y), size(w, h) {} CCRect(CCPoint o, CCSize z) : origin(o), size(z) {} };
+struct ccColor3B { uint8_t r, g, b; };
+struct ccColor4B { uint8_t r, g, b, a; };
+struct ccColor4F { float r, g, b, a; };
+class CCObject { public: virtual ~CCObject() = default; CCObject* autorelease() { return this; } void retain() {} void release() {} };
+using SEL_MenuHandler = void (CCObject::*)(CCObject*);
+#define menu_selector(f) (static_cast<cocos2d::SEL_MenuHandler>(reinterpret_cast<void (cocos2d::CCObject::*)(cocos2d::CCObject*)>(&f)))
+#define schedule_selector(f) (&f)
+class CCNode : public CCObject {
+public:
+    virtual bool init() { return true; }
+    virtual void update(float) {}
+    void scheduleUpdate() {}
+    template <class F> void schedule(F, float = 0) {}
+    template <class F> void unschedule(F) {}
+    void addChild(CCNode*, int = 0) {}
+    void removeFromParent() {}
+    float m_px = 0, m_py = 0, m_scale = 1.f; // stored so that tests/verify_sim_test.cpp can build a fake game
+    void setPosition(CCPoint p) { m_px = p.x; m_py = p.y; }
+    void setPositionX(float v) { m_px = v; }
+    void setPositionY(float v) { m_py = v; }
+    CCPoint getPosition() { return {m_px, m_py}; }
+    CCNode* getParent() { return nullptr; }
+    CCPoint convertToWorldSpace(CCPoint const& p) { return p; }   // the real ones: cocos2d-x CCNode
+    CCPoint convertToNodeSpace(CCPoint const& p) { return p; }
+    float getPositionX() { return m_px; }
+    float getPositionY() { return m_py; }
+    float getRotation() { return 0; }
+    void setScale(float v) { m_scale = v; }
+    float getScale() const { return m_scale; }
+    void setAnchorPoint(CCPoint) {}
+    void ignoreAnchorPointForPosition(bool) {}
+    void setVisible(bool) {}
+    void setTag(int) {}
+    int getTag() { return 0; }
+    CCSize getContentSize() { return {}; }
+    void setContentSize(CCSize) {}
+    CCNode* getChildByID(char const*) { return nullptr; }
+    template <class T> T* getChildByType(int) { return nullptr; }
+    void updateLayout() {}
+    void setID(std::string const&) {}
+    template <class A> void addChildAtPosition(CCNode*, A, CCPoint = CCPoint(), bool = true) {}
+    static CCNode* create() { return new CCNode; }
+};
+class CCLayer : public CCNode {};
+class CCLayerColor : public CCLayer { public: static CCLayerColor* create(ccColor4B, float, float) { return new CCLayerColor; } };
+class CCSprite : public CCNode { public: static CCSprite* create(char const* = nullptr) { return new CCSprite; } void setColor(ccColor3B) {} void setOpacity(uint8_t) {} };
+class CCMenu : public CCLayer { public: static CCMenu* create() { return new CCMenu; } };
+class CCLabelBMFont : public CCSprite {
+public:
+    static CCLabelBMFont* create(char const*, char const*) { return new CCLabelBMFont; }
+    void setString(char const*) {}
+    void setColor(ccColor3B) {}
+    void setOpacity(uint8_t) {}
+    void limitLabelWidth(float, float, float) {}
+};
+class CCDrawNode : public CCNode {
+public:
+    static CCDrawNode* create() { return new CCDrawNode; }
+    void drawPolygon(CCPoint*, unsigned, ccColor4F const&, float, ccColor4F const&) {}
+};
+class CCTexture2D : public CCObject {};
+class CCTextureCache { public: static CCTextureCache* get() { static CCTextureCache c; return &c; } CCTexture2D* addImage(char const*, bool skipSuffix) { (void)skipSuffix; return nullptr; } };
+class CCMenuItem : public CCNode {};
+class CCMenuItemSprite : public CCMenuItem { public: void setNormalImage(CCNode*) {} };
+class CCArray { public: unsigned count() { return unsigned(m_items.size()); } std::vector<CCObject*> m_items; };   // v0.4.4: tests put objects into it (CCArrayExt below returns them)
+class CCScheduler { public: bool isTargetPaused(CCObject*) { return false; } void pauseTarget(CCObject*) {} void resumeTarget(CCObject*) {} };
+class CCScene : public CCNode {};
+class CCActionManager { public: void update(float) { updates()++; } static long& updates() { static long n = 0; return n; } };   // v0.3.7: counts the calls, so a fake game can depend on "game time" that the action manager measures
+class CCDirector { public: static CCDirector* get() { static CCDirector d; return &d; } CCSize getWinSize() { return {569, 320}; } CCScene* getRunningScene() { return nullptr; } CCScheduler* getScheduler() { static CCScheduler s; return &s; } CCActionManager* getActionManager() { static CCActionManager a; return &a; } };
+}  // namespace cocos2d
+
+namespace geode {
+enum class Anchor { Center, TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left };
+template <class T> struct Ref {
+    T* p = nullptr;
+    Ref() = default;
+    Ref(T* x) : p(x) {}
+    Ref& operator=(T* x) { p = x; return *this; }
+    T* operator->() const { return p; }
+    T* data() const { return p; }
+    explicit operator bool() const { return p; }
+};
+template <class T> struct Result {
+    bool isErr() const { return false; }
+    T unwrap() { return {}; }
+};
+struct Keybind {};
+enum class NotificationIcon { Success, Error };
+class Notification { public: static Notification* create(std::string const&, NotificationIcon) { return new Notification; } void show() {} };
+class Mod {
+public:
+    static Mod* get() { static Mod m; return &m; }
+    // Tests can change a number setting through stubInts(); the defaults are the ones of mod.json.
+    static std::map<std::string, int64_t>& stubInts() {
+        static std::map<std::string, int64_t> m{{"max-checkpoints", 3000}, {"search-reach", 12}, {"repair-max-shift", 10}, {"full-scan-top", 0}};
+        return m;
+    }
+    static std::map<std::string, bool>& stubBools() {   // v0.3.0: the defaults of mod.json (a setting that is not listed is false)
+        static std::map<std::string, bool> m{{"count-untrusted-recording", true}, {"fast-converge", true}, {"trace-playback", true}, {"silent-step-fix", true}, {"ask-before-reanalyze", true}, {"probe-enabled", true}, {"silent-use-adopted", true}, {"silent-anticheat-verify", true}, {"fw-accept-transient", true}};
+        return m;
+    }
+    static std::map<std::string, std::string>& stubStrings() {   // v0.3.3: string settings (a setting that is not listed is "")
+        static std::map<std::string, std::string> m{{"silent-step-mode", "auto"}, {"ring-style", "tinted"}};
+        return m;
+    }
+    static std::map<std::string, double>& stubDoubles() {
+        static std::map<std::string, double> m{{"ring-hold", 1.0}, {"ring-fade", 2.0}};
+        return m;
+    }
+    template <class T> T getSettingValue(std::string const& key) {
+        if constexpr (std::is_same_v<T, int64_t>) { auto it = stubInts().find(key); return it != stubInts().end() ? it->second : 3000; }
+        else if constexpr (std::is_same_v<T, bool>) { auto it = stubBools().find(key); return it != stubBools().end() ? it->second : false; }
+        else if constexpr (std::is_same_v<T, double>) { auto it = stubDoubles().find(key); return it != stubDoubles().end() ? it->second : 0.0; }
+        else if constexpr (std::is_same_v<T, std::string>) { auto it = stubStrings().find(key); return it != stubStrings().end() ? it->second : std::string(); }
+        else return T{};
+    }
+    std::string expandSpriteName(std::string_view name) { return "clirfan.gdfwr/" + std::string(name); }
+    asp::fs::Path getSaveDir() { return {}; }
+    static std::map<std::string, int64_t>& stubSaved() { static std::map<std::string, int64_t> m; return m; }   // v0.4.4: integers are kept (the probe saves the adopted silent set-up)
+    template <class T> T getSavedValue(std::string const& k, T fallback) {
+        if constexpr (std::is_integral_v<T>) { auto it = stubSaved().find(k); return it != stubSaved().end() ? T(it->second) : fallback; }
+        else return fallback;
+    }
+    template <class T> void setSavedValue(std::string const& k, T const& v) { if constexpr (std::is_integral_v<T>) stubSaved()[k] = int64_t(v); }
+};
+class Loader {
+public:
+    static Loader* get() { static Loader l; return &l; }
+    std::string getGameVersion() { return "2.2091"; }
+    bool isModLoaded(std::string const&) { return false; }
+};
+template <class C> void listenForKeybindSettingPresses(std::string, C&&) {}
+namespace file {
+enum class PickMode { OpenFile, SaveFile };
+struct FilePickOptions {
+    struct Filter { std::string description; std::unordered_set<std::string> files; };
+    std::optional<asp::fs::Path> defaultPath;
+    std::vector<Filter> filters;
+};
+struct PickFuture {};
+inline PickFuture pick(PickMode, FilePickOptions const&) { return {}; }
+}  // namespace file
+namespace async { template <class F, class C> void spawn(F, C&&) {} }
+namespace utils::clipboard { inline bool write(std::string const&) { return true; } }
+namespace log {
+template <class... A> void debug(char const*, A&&...) {}
+template <class... A> void info(char const*, A&&...) {}
+template <class... A> void warn(char const*, A&&...) {}
+template <class... A> void error(char const*, A&&...) {}
+}  // namespace log
+}  // namespace geode
+
+// ---- Geometry Dash classes (members used by the glue) ----
+struct gd { };
+#define GEODE_IS_WINDOWS
+struct PlatformToolbox { static void showCursor() {} static void hideCursor() {} };   // optional bindings: src/ui/Cursor.cpp compiles without them
+class FLAlertLayer : public cocos2d::CCNode {
+public:
+    static FLAlertLayer* create(char const*, std::string, char const*) { return new FLAlertLayer; }
+    void show() {}
+};
+inline void createQuickPopup(char const*, std::string const&, char const*, char const*, std::function<void(FLAlertLayer*, bool)>) {}
+namespace geode {
+// Geode 6: geode::NineSlice (CCNodeRGBA). Insets are {top, right, bottom, left} in points; create(file, rect, insets).
+class NineSlice : public cocos2d::CCNode {
+public:
+    struct Insets { float top, right, bottom, left; };
+    static NineSlice* create(std::string const&, cocos2d::CCRect const& = {}, Insets const& = {0, 0, 0, 0}) { return new NineSlice; }
+    void setInsets(Insets const&) {}
+    void setOpacity(uint8_t) {}
+    void setColor(cocos2d::ccColor3B) {}
+};
+class Popup : public FLAlertLayer {
+public:
+    bool init(float, float, std::string const& = "GJ_square01.png", cocos2d::CCRect = {}) { return true; }   // Geode 6: init(width, height, bg, bgRect)
+    void setTitle(std::string const&) {}
+    virtual void onClose(cocos2d::CCObject*) {}
+protected:
+    cocos2d::CCLayer* m_mainLayer = nullptr;
+    cocos2d::CCMenu* m_buttonMenu = nullptr;
+    NineSlice* m_bgSprite = nullptr;
+    cocos2d::CCNode* m_closeBtn = nullptr;
+    void setCloseButtonSpr(cocos2d::CCNode*, float = 1.f) {}
+};
+class ScrollLayer : public cocos2d::CCLayer {
+public:
+    static ScrollLayer* create(cocos2d::CCSize) { return new ScrollLayer; }
+    void moveToTop() {}
+    cocos2d::CCLayer* m_contentLayer = nullptr;
+};
+}  // namespace geode
+class ButtonSprite : public cocos2d::CCSprite {
+public:
+    static ButtonSprite* create(char const*) { return new ButtonSprite; }
+    static ButtonSprite* create(char const*, char const*, char const*, float) { return new ButtonSprite; }
+};
+enum class CircleBaseColor { Green, Pink, Blue, Cyan, Gray };
+enum class CircleBaseSize { Tiny, Small, Medium, MediumAlt, Big };
+class CircleButtonSprite : public cocos2d::CCSprite {
+public:
+    static CircleButtonSprite* create(cocos2d::CCNode*, CircleBaseColor = CircleBaseColor::Green, CircleBaseSize = CircleBaseSize::Medium) { return new CircleButtonSprite; }
+};
+inline std::string operator""_spr(char const* s, size_t n) { return "clirfan.gdfwr/" + std::string(s, n); }
+class CCMenuItemSpriteExtra : public cocos2d::CCMenuItemSprite {
+public:
+    static CCMenuItemSpriteExtra* create(cocos2d::CCNode*, cocos2d::CCObject*, cocos2d::SEL_MenuHandler) { return new CCMenuItemSpriteExtra; }
+};
+enum class PlayerButton { Jump = 1, Left = 2, Right = 3 };
+class FMODAudioEngine {
+public:
+    static FMODAudioEngine* sharedEngine() { static FMODAudioEngine e; return &e; }
+    void playEffect(std::string const&, float, float, float) {}
+};
+struct SeedValueRSV { int v = 0; int value() const { return v; } SeedValueRSV& operator=(int x) { v = x; return *this; } };   // v0.4.6: holds a value (the attempt counters are written back)
+struct GJGameLevel {
+    std::string m_levelString, m_levelName;
+    SeedValueRSV m_levelID;
+    int m_levelVersion = 0;
+#ifndef GDFWR_STUB_NO_ATTEMPT_MEMBERS
+    SeedValueRSV m_attempts;                   // v0.4.6 (optional binding): the level's total attempts. Bridge.cpp resetLevelNoAttempt compiles with and without it
+#endif
+    bool isPlatformer() { return false; }
+};
+#ifndef GDFWR_STUB_NO_PROBE_MEMBERS   // v0.4.4: the members of the GD 2.2 bindings (docs.geode-sdk.org) that the probe reads; all OPTIONAL: src/game/Probe.cpp must also compile without them
+enum class GameObjectType { Solid = 0, Hazard = 2, Decoration = 7 };
+struct GameObject : cocos2d::CCNode {
+    int m_objectID = 0;
+    GameObjectType m_objectType = GameObjectType::Solid;
+    cocos2d::CCRect m_objectRect;
+    bool m_isObjectRectDirty = false, m_isActivated = false, m_isDisabled = false, m_isDisabled2 = false, m_isGroupDisabled = false, m_isNoTouch = false, m_isHide = false,
+         m_isInvisible = false, m_isPassable = false, m_shouldDeactivate = false, m_skipVisibilityCulling = false, m_useObjectRect = false, m_hasExtendedCollision = false;
+    int m_innerSectionIndex = 0, m_middleSectionIndex = 0, m_outerSectionIndex = 0, m_enabledGroupsCounter = 0;
+    void* m_orientedBox = nullptr;
+};
+#else
+struct GameObject : cocos2d::CCNode { int m_objectID = 0; };
+#endif
+struct PlayerObject : cocos2d::CCNode {
+    std::map<int, bool> m_holdingButtons;  // 2.2091 a map keyed by PlayerButton, not an array
+    double m_yVelocity = 0;
+    float m_playerSpeed = 0, m_gravityMod = 1;
+    bool m_isUpsideDown = false, m_isSideways = false, m_isShip = false, m_isBird = false, m_isBall = false, m_isDart = false, m_isRobot = false,
+        m_isSpider = false, m_isSwing = false, m_isOnGround = false, m_isDashing = false, m_isGoingLeft = false, m_isDead = false;   // initialised: the state hash reads them
+};
+struct CheckpointObject : cocos2d::CCObject {};
+struct GJGameState { double m_levelTime = 0; float m_timeWarp = 1; bool m_isDualMode = false; };
+struct LevelSettingsObject { bool m_twoPlayerMode = false, m_startDual = false; };
+struct EndPortalObject : GameObject {};
+namespace geode { template <class T, class U> T typeinfo_cast(U* p) { return dynamic_cast<T>(p); } }
+template <class T> struct CCArrayExtImpl { std::vector<T> v; auto begin() { return v.begin(); } auto end() { return v.end(); } };
+template <class T> CCArrayExtImpl<T> CCArrayExt(cocos2d::CCArray* a) { CCArrayExtImpl<T> r; if (a) for (auto* p : a->m_items) r.v.push_back(static_cast<T>(p)); return r; }
+class GJBaseGameLayer : public cocos2d::CCLayer {
+public:
+    PlayerObject* m_player1 = nullptr; PlayerObject* m_player2 = nullptr;
+    GJGameState m_gameState; LevelSettingsObject* m_levelSettings = nullptr;
+    cocos2d::CCArray* m_objects = nullptr; cocos2d::CCNode* m_objectLayer = nullptr;
+    bool m_isPracticeMode = false; cocos2d::CCArray* m_checkpointArray = nullptr;
+    GJGameLevel* m_level = nullptr; cocos2d::CCNode* m_uiLayer = nullptr;
+    bool m_isPlatformer = false;
+    bool m_levelEndAnimationStarted = false;   // 2.2091 GJBaseGameLayer
+    EndPortalObject* m_endPortal = nullptr;    // 2.2091 GJBaseGameLayer
+    virtual void handleButton(bool, int, bool) {}
+    virtual void processCommands(float, bool, bool) {}  // 2.2091 (dt, isHalfTick, isLastTick)
+    bool m_started = false;                    // 2.2091 GJBaseGameLayer
+#ifndef GDFWR_STUB_NO_PROBE_MEMBERS
+    // v0.4.4 probe: the documented member names and types of GJBaseGameLayer (docs.geode-sdk.org, 2.2081); the probe reads them through `requires`
+    bool m_ignoreDamage = false, m_resetActiveObjects = false, m_objectsDeactivated = false, m_isBetweenSteps = false, m_startOptimization = false, m_freezeStartCamera = false;
+    int m_leftSectionIndex = 0, m_rightSectionIndex = 0, m_bottomSectionIndex = 0, m_topSectionIndex = 0;
+    std::vector<GameObject*> m_activeObjects, m_hazardCollisionObjects, m_solidCollisionObjects, m_disabledObjects;
+    int m_activeObjectsCount = 0, m_activeObjectsIndex = 0, m_hazardCollisionObjectsCount = 0, m_hazardCollisionObjectsIndex = 0, m_solidCollisionObjectsCount = 0,
+        m_solidCollisionObjectsIndex = 0, m_disabledObjectsCount = 0, m_currentStep = 0, m_tickIndex = 0, m_clickIndex = 0;
+    double m_timePlayed = 0, m_timestamp = 0;
+    float m_cameraUnzoomedX = 0, m_cameraWidth = 0, m_halfCameraWidth = 0, m_sectionXFactor = 0, m_sectionYFactor = 0;
+    std::vector<std::vector<std::vector<GameObject*>*>*> m_sections, m_nonEffectObjects;
+    std::vector<std::vector<int>*> m_sectionSizes, m_nonEffectObjectsSizes;
+    int updateAllObjectSectionCalls = 0, preUpdateVisibilityCalls = 0, updateVisibilityCalls = 0;
+    void updateAllObjectSection() { updateAllObjectSectionCalls++; }
+    void preUpdateVisibility(float) { preUpdateVisibilityCalls++; }
+    virtual void updateVisibility(float) { updateVisibilityCalls++; }
+#endif
+#ifndef GDFWR_STUB_NO_UPDATE_MEMBERS             // tests/syntax_check.sh also compiles Bridge.cpp with this defined: the two members are OPTIONAL
+    float m_extraDelta = 0.f;                  // v0.3.3: OPTIONAL bindings (Bridge.cpp normaliseUpdateState compiles with and without them): the leftover frame time ...
+    int m_resumeTimer = 0;                     // ... and the resume timer of update()
+#endif
+    void update(float) override {}             // 2.2091 GJBaseGameLayer::update
+};
+class PlayLayer : public GJBaseGameLayer {
+public:
+    static PlayLayer*& current() { static PlayLayer* p = nullptr; return p; }   // tests/verify_sim_test.cpp sets this
+    static PlayLayer* get() { return current(); }
+    virtual void setupHasCompleted() {}
+    virtual void resetLevel() {}
+    virtual void resetLevelFromStart() {}
+    virtual void levelComplete() {}
+    virtual void destroyPlayer(PlayerObject*, GameObject*) {}
+    virtual void storeCheckpoint(CheckpointObject*) {}
+    virtual void removeCheckpoint(bool) {}
+    virtual void removeAllCheckpoints() {}
+    virtual void pauseGame(bool) {}
+    virtual void resume() {}
+    virtual void onQuit() {}
+    virtual void checkForEnd() {}
+    bool m_isPaused = false;                   // 2.2091 PlayLayer
+#ifndef GDFWR_STUB_NO_ATTEMPT_MEMBERS
+    int m_attempts = 0;                        // v0.4.6 (optional binding): the attempt counter of the play layer
+#endif
+#ifndef GDFWR_STUB_NO_PROBE_MEMBERS
+    bool m_damageVerified = false, m_passedIntegrity = false, m_isIgnoreDamageEnabled = false, m_inResetDelay = false;   // v0.4.4 probe (optional)
+#endif
+    GameObject* m_anticheatSpike = nullptr;    // OPTIONAL binding: Bridge.cpp isAnticheatSpike compiles with and without it (see tests/verify_sim.sh)
+    virtual void startGame() {}
+    void playEndAnimationToPos(cocos2d::CCPoint) {}
+    virtual void togglePracticeMode(bool on) { m_isPracticeMode = on; }   // v0.3.7: virtual so that a fake game can react to the mode
+    virtual CheckpointObject* createCheckpoint() { return nullptr; }
+    virtual void loadFromCheckpoint(CheckpointObject*) {}
+};
+class PauseLayer : public cocos2d::CCLayer {
+public:
+    virtual void customSetup() {}
+    virtual void onQuit(cocos2d::CCObject*) {}
+    void onResume(cocos2d::CCObject*) {}
+};
+#define $modify(Name, Base) Name : public Base
+#define $on_game(x) static void on_game_##x()
+namespace geode { namespace prelude {
+using namespace cocos2d;
+using namespace geode;
+} }

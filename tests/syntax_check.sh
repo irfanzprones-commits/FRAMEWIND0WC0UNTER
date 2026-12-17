@@ -1,0 +1,25 @@
+#!/bin/sh
+# Compiles the Geode glue (game/ and ui/) against tests/syntax-stubs, a tiny hand-written imitation of the API.
+# It catches typos and type errors in OUR code. It does NOT prove that the binding names exist in the real SDK.
+# The version is read from mod.json, so the check always matches the project (it used to be a hard-coded string that went stale).
+cd "$(dirname "$0")/.."
+VER=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9A-Za-z.+-]*\)".*/\1/p' mod.json | head -1)
+[ -n "$VER" ] || { echo "cannot read the version from mod.json"; exit 1; }
+for f in src/game/*.cpp src/ui/*.cpp src/main.cpp; do
+  ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+      -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" "$f" || exit 1
+done
+# m_extraDelta / m_resumeTimer are OPTIONAL bindings: Bridge.cpp must compile without them as well
+${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+    -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_UPDATE_MEMBERS src/game/Bridge.cpp || exit 1
+# the probe reads many members that only some SDKs have (all optional): it, and everything that wires it in, must compile without a single one of them as well
+for f in src/game/Probe.cpp src/game/Bridge.cpp src/game/FwJob.cpp src/game/Hooks.cpp; do
+  ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+      -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_UPDATE_MEMBERS -DGDFWR_STUB_NO_PROBE_MEMBERS "$f" || exit 1
+done
+# v0.4.6: the attempt counters (PlayLayer::m_attempts, GJGameLevel::m_attempts) are OPTIONAL bindings too: the restart and the lock that uses it must compile without them
+for f in src/game/Bridge.cpp src/game/Jobs.cpp; do
+  ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+      -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_ATTEMPT_MEMBERS "$f" || exit 1
+done
+echo "glue syntax OK (stub API only), version $VER"
