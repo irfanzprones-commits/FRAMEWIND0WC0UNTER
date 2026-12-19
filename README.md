@@ -1,15 +1,19 @@
 # ⚠️ Disclaimer
 
-> *"I want you to write a stop code. No mistakes!"* — Me, to an AI, right before everything broke.
+> *"I WANT YOU TO SWARM ALL AGENTS TO BUILD A SLOP MOD—NO MISTAKES!"* — Me, to an AI, right before everything broke.
 
-**Full transparency:** I designed this mod, and **Claude (Sonnet 5.5 Max)** wrote 100% of the code. 
+**Full transparency:** I designed this mod, and **Claude (Sonnet 5.5 Max)** wrote 100% of the code. Because of that, it currently runs on vibes and duct tape. Expect bugs, weird behavior, and a few broken features until I fix them.
 
-Because of that, it currently runs on vibes and duct tape. Expect bugs, weird behavior, and a few broken features until I fix them. PRs and emotional support are welcome! 🛠️
+### 🤝 Contributing & License
+* **Open Source:** This mod is completely open source. Feel free to poke around the spaghetti code.
+* **Help Wanted:** I really appreciate everyone trying to help me fix the bugs! PRs, issues, and emotional support are all welcome. 🛠️
+* **Contact:** Got a fix or just want to roast the code? DM me on Discord: **`@irfannazri1gd`** 💬
 
-# GDFWR - Frame Window Recorder (Geode mod)
+### 🎨 FAQ
+* **Q: Why does the logo look like slop?**
+  * **A:** Don't ask. Next question.
 
-Target: **Geometry Dash 2.2091**, **Geode SDK 6.1.0** (as `mod.json` requires; Geode CLI 4.0.0 or newer). Language: C++23.
-Concept and specification: the owner. Specification review and this implementation: Claude.
+
 
 ## Build
 ```
