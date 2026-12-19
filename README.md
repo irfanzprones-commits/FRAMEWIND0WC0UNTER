@@ -1,3 +1,11 @@
+# ⚠️ Disclaimer
+
+> *"I want you to write a stop code. No mistakes!"* — Me, to an AI, right before everything broke.
+
+**Full transparency:** I designed this mod, and **Claude (Sonnet 5.5 Max)** wrote 100% of the code. 
+
+Because of that, it currently runs on vibes and duct tape. Expect bugs, weird behavior, and a few broken features until I fix them. PRs and emotional support are welcome! 🛠️
+
 # GDFWR - Frame Window Recorder (Geode mod)
 
 Target: **Geometry Dash 2.2091**, **Geode SDK 6.1.0** (as `mod.json` requires; Geode CLI 4.0.0 or newer). Language: C++23.
