@@ -48,6 +48,8 @@ FwSettings readFwSettings() {
     s.realPlaybackRequired = m->getSettingValue<std::string>("fw-proof") != "self-consistent";
     s.tracePlayback = m->getSettingValue<bool>("trace-playback");
     s.acceptTransient = m->getSettingValue<bool>("fw-accept-transient");
+    s.frameShape = m->getSettingValue<std::string>("silent-frame-shape");   // v0.4.9: auto | always | off
+    if (s.frameShape != "always" && s.frameShape != "off") s.frameShape = "auto";
     o.baseline.requireRealPlayback = s.realPlaybackRequired;
     return s;
 }
@@ -92,14 +94,53 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
     h.levelId = m_file.level.levelId;
     h.levelHash = m_file.level.dataHash;
     h.macroHash = m_file.macro.macroHash;
-    m_engine = std::make_unique<gdfwr::fw::Engine>(*m_sim, std::move(inputs), std::move(opt), std::move(h));
+    m_opt = std::move(opt);
+    m_header = std::move(h);
+    planFrames();   // v0.4.9
+    m_engine = makeEngine();
+}
+
+std::unique_ptr<gdfwr::fw::Engine> FwAnalysisJob::makeEngine() {
+    auto e = std::make_unique<gdfwr::fw::Engine>(*m_sim, m_inputs, m_opt, m_header);
     // v0.4.8 (save point): an earlier run of this macro that was stopped (Save point, Cancel, a budget) is where this one starts. The engine takes over the windows it finished
     // when the measurement is the same (same inputs, same baseline, same options) and measures everything else again; a complete result is never continued, it is replaced.
     if (m_file.fw && !m_file.fw->complete) {
+        m_resumedWindows = 0;
         for (auto const& r : m_file.fw->records)
             if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast) m_resumedWindows++;
-        if (m_resumedWindows > 0) m_engine->resumeFrom(*m_file.fw);
+        if (m_resumedWindows > 0) e->resumeFrom(*m_file.fw);
     }
+    return e;
+}
+
+// v0.4.9. The real playback ran its ticks in display frames (Wave challenge 11: 4 per frame); the silent replay used to take one update() call per tick. The game keeps part of its
+// bookkeeping per update() call, so a wave portal took effect 3 ticks later in the real run and the baseline gate refused. The shape of the groups is read from the real
+// playback's trace; whether a silent replay in those groups equals the real playback is still decided by the gate, nothing is adjusted to make it agree.
+void FwAnalysisJob::planFrames() {
+    auto& S = State::get();
+    S.frameShape.clear();
+    S.frameDefault = 1;
+    S.frameMode = false;
+    if (m_set.frameShape == "off" || !m_set.tracePlayback) return;
+    if (!gdfwr::realPlaybackProblem(&S.trace, m_macroHash, m_file.level.levelId).empty()) return;   // no usable real playback of THIS macro: nothing to copy
+    if (S.trace.end == gdfwr::TraceEnd::Died) return;                                              // a real death is handled by the probe, not by this
+    S.frameShape = gdfwr::frameShapeOf(S.trace);
+    S.frameDefault = gdfwr::frameShapeDefault(S.frameShape);
+    m_sim->useFrameShape(m_set.frameShape == "always");
+}
+
+bool FwAnalysisJob::retryWithFrames() {
+    if (m_framesTried || m_cancelled || !m_engine || m_set.frameShape == "off") return false;
+    auto const* f = m_engine->baselineFailure();
+    if (!f || f->code != "BASELINE_ORIGINAL_MISMATCH") return false;
+    if (m_sim->framed() || !m_sim->canFrame()) return false;   // already in display frames, or no shape to copy / not stepped with update()
+    m_framesTried = true;
+    m_singleStepFailure = f->message;
+    log::info("GDFWR: the silent replay (one update() call per tick) differs from the real playback: {}. Trying again in the display frames of the real playback ({} ticks per update() call).",
+              f->message, State::get().frameDefault);
+    m_sim->useFrameShape(true);
+    m_engine = makeEngine();
+    return true;
 }
 
 // v0.4.7. The analysis is stepped by hand; drawing the level behind the progress window every frame only costs time. The objects layer is switched off while the job runs.
@@ -124,7 +165,11 @@ bool FwAnalysisJob::pump(double budgetMs) {
     const double until = nowMs() + std::max(m_set.minSliceMs, budgetMs);
     m_sim->setSliceDeadline(until);                   // a run that has used up this frame answers `pending` and goes on in the next one
     for (;;) {
-        if (!m_engine->step()) { finalize(); return true; }
+        if (!m_engine->step()) {
+            if (retryWithFrames()) { if (nowMs() >= until) return false; continue; }   // v0.4.9
+            finalize();
+            return true;
+        }
         if (nowMs() >= until) return false;
     }
 }
@@ -224,6 +269,9 @@ void FwAnalysisJob::finalize() {
 
 void FwAnalysisJob::explainRefusal(gdfwr::fw::BaselineFailure const& f) {
     m_message = f.message;
+    if (m_framesTried)   // v0.4.9: both ways of stepping were tried against the real playback
+        m_message = "The silent replay was tried in two ways and neither equals the real playback.\nOne update() call per tick: " + m_singleStepFailure +
+                    "\nIn the display frames of the real playback: " + f.message;
     if (f.code == "BASELINE_NO_REAL_PLAYBACK" && !m_set.tracePlayback)
         m_message += "\nThe setting \"Record the real playback and compare it\" is off, so no playback is recorded. Turn it on, or set the baseline proof to \"self-consistent\".";
     log::info("GDFWR: analysis refused: {} - {}", f.code, f.message);
@@ -304,6 +352,9 @@ void FwAnalysisJob::buildFile() {
                   base.endVia.empty() ? "end of level" : base.endVia.c_str());
     m_proof.push_back(b);
     m_proof.push_back("Compared with the original run: " + gdfwr::describeOriginalCheck(base.original) + ".");
+    if (m_framesTried)   // v0.4.9
+        m_proof.push_back("With one update() call per tick the silent replay did not equal the real playback (" + m_singleStepFailure + "). It does when it steps in the display frames of the real playback, "
+                          "so every run of this analysis was made that way.");
     if (State::get().blockedButtons > 0)   // v0.4.5
         m_proof.push_back(std::to_string(State::get().blockedButtons) + " button change(s) that were not the macro's (your clicks) came in during the analysis and were ignored.");
     std::snprintf(b, sizeof b, "%llu runs of the game, %.1f million ticks simulated, %d baseline re-checks passed.", (unsigned long long)res.header.trials,

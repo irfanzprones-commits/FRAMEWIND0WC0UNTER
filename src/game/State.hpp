@@ -207,6 +207,12 @@ struct State {
     int64_t resumableLevelId = 0;
     SimFlags sim;
     SimFeed feed;                          // v0.4.4: see SimFeed
+    // v0.4.9: the silent replay steps in the GROUPS of ticks that the last real playback ran in (one update() call per group, as the game's own display frames). frameShape = the
+    // ticks of each group (core/Trace.hpp frameShapeOf, empty = none), frameDefault = the size after the shape has run out, frameMode = the silent replay uses it now
+    // (RealEngineSimulator::useFrameShape). Set by the analysis job; nothing outside the analysis reads them.
+    std::vector<uint8_t> frameShape;
+    int frameDefault = 1;
+    bool frameMode = false;
     ProbeState probe;                      // v0.4.4: see ProbeState
     ReplayState replay;
     gdfwr::RealTrace trace;                // v0.3.2: the last real playback, one entry per processCommands call (Jobs.cpp replayBegin / replayEnd)

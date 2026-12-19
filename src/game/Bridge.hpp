@@ -1,6 +1,7 @@
 // The ONLY place that reads game internals. If a binding differs on your SDK, fix it here.
 // Every line marked [BINDING] depends on a Geode / GD 2.2081 member or function name.
 #pragma once
+#include <climits>
 #include "State.hpp"
 #include "core/Analysis.hpp"
 
@@ -32,6 +33,29 @@ void syncHold(PlayLayer* pl, Hold want);
 void stepTick(PlayLayer* pl);            // [BINDING] processCommands + checkForEnd, or update(), see State::stepMode
 // v0.4.4 (probe only): `steps` physics steps in ONE update() call (a display frame at 60 FPS takes 4), with the inputs applied by the processCommands hook (simPre).
 void stepFed(PlayLayer* pl, int steps);
+// v0.4.9: ONE display frame of a silent run: `n` physics steps in ONE update() call, as the real game runs a frame at 60 FPS (4 steps). The hooks of the game's own loop
+// (simPre before every step, simPost after it) fill one FrameTick per step, taken at exactly the moments at which the real playback's trace takes its samples; the inputs are
+// applied from inside the loop (State::feed). Nothing here decides anything: the adapter reads the ticks one by one afterwards, as it reads a single step.
+struct FrameTick {
+    int tick = -1;
+    bool pre = false, post = false;    // the hook saw the start / the end of this tick's step
+    gdfwr::Sample sample;              // the state at the START of the tick, before its inputs (only when FrameRun::wantSample)
+    uint64_t hash = 0, physHash = 0;   // stateHash / physicsHash at the start (only where FrameRun asks)
+    RouteSnapshot route;               // after the step
+    bool dead = false;                 // State::sim.dead when the step ended
+};
+struct FrameRun {
+    int first = 0, n = 0;              // the ticks [first, first + n)
+    bool wantSample = false;
+    int hashFrom = INT_MAX;            // stateHash from this tick on
+    int physFrom = -1, physTo = -1;    // physicsHash in this range of ticks
+    std::vector<FrameTick> ticks;      // n entries
+    int steps = 0, missed = 0;         // steps the hook saw / steps whose tick lay outside [first, first + n)
+    double clockBefore = 0, clockAfter = 0;   // the level clock (seconds) around the update() call
+};
+void stepFrame(PlayLayer* pl, FrameRun& fr);
+// The processCommands hook calls this after the game's own step of OUR OWN run (the counterpart of simPre): it completes the FrameTick of the step that just ran.
+void simPost(PlayLayer* pl);
 // v0.3.7: did the last stepTick() NOT take exactly one 1/240 s physics step? Only decided where the game's level clock proves it (State::stepClockOk): a
 // call that moved the clock by something other than one tick, or no call moved it and the mod had to. False when that cannot be told.
 bool stepWasInexact();

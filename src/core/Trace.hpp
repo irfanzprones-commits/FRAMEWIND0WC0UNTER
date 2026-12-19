@@ -95,6 +95,17 @@ struct TickSeries {
 };
 TickSeries tickSeries(RealTrace const& tr);
 
+// v0.4.9. HOW THE REAL PLAYBACK GROUPED ITS TICKS INTO DISPLAY FRAMES: the number of physics steps of each update() call, read from the isLastTick flag of the calls
+// (a group ends at the call that carries it). Reported on "Wave challenge 11": the real game ran 4 steps per frame (60 FPS), the silent replay 1 step per update() call, and the
+// game keeps part of its bookkeeping (camera, active-object list) per update() call, so a wave portal took effect 3 ticks later in the real run and the baseline gate refused
+// (tick 667). A silent replay that steps in the same groups sees the same bookkeeping.
+// Empty = the trace cannot say, or there is nothing to copy: no calls, a call whose tick is not the one before + 1 (a pause, a skipped tick), a group of more than kMaxFrameTicks
+// ticks, or every group has ONE tick (the silent replay's own way). The last group may be open (the playback ended inside a frame); it is kept as it was seen.
+inline constexpr int kMaxFrameTicks = 16;
+std::vector<uint8_t> frameShapeOf(RealTrace const& tr);
+// The group size to use after the shape has run out (the silent replay may run longer than the playback): the most common size in the shape, 1 for an empty one.
+int frameShapeDefault(std::vector<uint8_t> const& shape);
+
 // Facts about HOW the real game called processCommands (the "frame structure").
 struct TraceStats {
     size_t calls = 0, halfCalls = 0, lastCalls = 0, fractional = 0;   // fractional: the clock was not a whole number of ticks at the start

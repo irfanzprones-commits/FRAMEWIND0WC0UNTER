@@ -126,6 +126,34 @@ TickSeries tickSeries(RealTrace const& tr) {
     return ts;
 }
 
+std::vector<uint8_t> frameShapeOf(RealTrace const& tr) {
+    std::vector<uint8_t> shape;
+    if (tr.calls.empty() || tr.calls.front().tick != 0) return {};
+    int n = 0, prevTick = -1;
+    bool anyMany = false;
+    for (auto const& c : tr.calls) {
+        if (int(c.tick) != prevTick + 1) return {};              // a gap, a repeat or a call that went back: the grouping cannot be read
+        prevTick = int(c.tick);
+        if (++n > kMaxFrameTicks) return {};
+        if (c.flags & TraceFlag::LastTick) {
+            shape.push_back(uint8_t(n));
+            if (n > 1) anyMany = true;
+            n = 0;
+        }
+    }
+    if (n > 0) { shape.push_back(uint8_t(n)); if (n > 1) anyMany = true; }   // the playback ended inside a frame
+    if (!anyMany) return {};
+    return shape;
+}
+
+int frameShapeDefault(std::vector<uint8_t> const& shape) {
+    int count[kMaxFrameTicks + 1] = {};
+    for (uint8_t g : shape) if (g >= 1 && g <= kMaxFrameTicks) count[g]++;
+    int best = 1;
+    for (int g = 1; g <= kMaxFrameTicks; g++) if (count[g] > count[best]) best = g;
+    return best;
+}
+
 TraceStats traceStats(RealTrace const& tr) {
     TraceStats st;
     st.calls = tr.calls.size();

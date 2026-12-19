@@ -219,6 +219,40 @@ void stepFed(PlayLayer* pl, int steps) {
     pl->update(dt);
 }
 
+// v0.4.9. The display frame that is running now (null = none): the hooks fill it (simPre / simPost).
+namespace {
+FrameRun* s_frame = nullptr;
+}
+
+// One display frame of the silent run: `fr.n` steps in ONE update() call, with the same preparations as stepTick (leftovers cleared, set-up knobs). The hooks record each step.
+void stepFrame(PlayLayer* pl, FrameRun& fr) {
+    if (!pl || fr.n < 1) return;
+    fr.ticks.assign(size_t(fr.n), FrameTick{});
+    fr.steps = 0;
+    fr.missed = 0;
+    fr.clockBefore = pl->m_gameState.m_levelTime;
+    const float tw = pl->m_gameState.m_timeWarp;
+    const float dt = float(kStep) * float(fr.n) * (tw > 0.f && tw < 1.f ? tw : 1.f);   // as stepTick / stepFed: update(dt) runs round(dt * 240 / min(timeWarp, 1)) steps
+    normaliseUpdateState(pl);
+    applyStepKnobs(pl, dt);
+    s_frame = &fr;
+    pl->update(dt);
+    s_frame = nullptr;
+    fr.clockAfter = pl->m_gameState.m_levelTime;
+}
+
+void simPost(PlayLayer* pl) {
+    if (!s_frame || !pl) return;
+    auto& S = State::get();
+    FrameRun& fr = *s_frame;
+    const int i = S.sim.curTick - fr.first;
+    if (i < 0 || i >= fr.n) return;
+    FrameTick& ft = fr.ticks[size_t(i)];
+    ft.post = true;
+    ft.route = routeSnapshot(pl);
+    ft.dead = S.sim.dead;
+}
+
 bool stepWasInexact() {
     auto& S = State::get();
     return S.stepClockOk && (S.lastStep.forced || S.lastStep.clockBad);
@@ -355,6 +389,21 @@ std::string describeKill(PlayerObject* player, GameObject* obj) {
 void simPre(PlayLayer* pl, int tick) {
     auto& S = State::get();
     S.sim.curTick = tick;
+    if (s_frame && pl) {   // v0.4.9: a silent display frame: the state at the START of this tick, before its inputs (the moment at which the real playback's trace is taken)
+        FrameRun& fr = *s_frame;
+        fr.steps++;
+        const int i = tick - fr.first;
+        if (i >= 0 && i < fr.n) {
+            FrameTick& ft = fr.ticks[size_t(i)];
+            ft.tick = tick;
+            ft.pre = true;
+            if (fr.wantSample) ft.sample = sampleOf(pl);
+            if (tick >= fr.hashFrom) ft.hash = stateHash(pl);
+            if (fr.physFrom >= 0 && tick >= fr.physFrom && tick <= fr.physTo) ft.physHash = physicsHash(pl);
+        } else {
+            fr.missed++;
+        }
+    }
     if (!S.feed.on || !pl) return;
     auto& F = S.feed;
     while (F.next < F.events.size() && F.events[F.next].tick <= tick) {
@@ -723,6 +772,10 @@ std::string describeSetup() {
     std::string t = std::string(S.stepMode == StepMode::Update ? "update() stepping" : "processCommands() stepping") + (S.stepKick ? " + start kick" : "");
     for (int i : {0, 1, 2, 3, 5}) t += "; " + describeKnob(i, knobValue(S.cfg, i));
     if (auto p = describeProbeKnobs(S.cfg, nullptr); !p.empty()) t += "; " + p;   // v0.4.4: only when a set-up of the probe is in use (an adopted one)
+    if (S.frameMode) {   // v0.4.9
+        const int first = S.frameShape.empty() ? 1 : int(S.frameShape.front());
+        t += "; display-frame stepping: " + std::to_string(S.frameDefault) + " ticks per update() call as in the real playback" + (first != S.frameDefault ? " (the first frame " + std::to_string(first) + ")" : std::string());
+    }
     if (S.probe.adopted > 0) t += "; ADOPTED silent set-up " + std::to_string(S.probe.adopted) + " (it reproduced a real death, see the probe file)";
     return t;
 }

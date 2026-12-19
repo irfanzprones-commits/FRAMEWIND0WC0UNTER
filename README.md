@@ -55,6 +55,27 @@ The old risk (restoring game states with practice checkpoints) is gone: every ru
 2. **The state hash is `player-core-v1`, not the full game state**, and the **route signature sees player-state changes only** (no orb / pad / trigger hooks). Edge samples are therefore confirmed by runs to the end of the level, and every result says what it covers.
 3. **No fast tier yet.** Every run replays from the level start: correct, but slow on long macros. Speed has not been measured in the game.
 
+## What changed in 0.4.9 (the report: Analyze refuses with "at tick 667 the silent replay has ... yVel -3.594 and the real playback ... yVel -7.188", although the playback itself is fine and repeatable)
+**Not run in Geometry Dash** (tested against the fake game: `tests/fw_adapter.sh`, 511 checks; `tests/run_core.sh`, 856). Short version:
+- **What the files show.** `Wave_challenge_11_..._trace-compare.csv`: the silent replay and the real playback are equal for 667 ticks (x equal all the time). At tick 667 the silent replay has a mode change (the vertical
+  speed is halved and the player becomes a wave: -4.186 per tick from then on); the real playback has the same change THREE ticks later (tick 670), so from there its player is 2.0 units lower, until both are on the
+  floor at tick 859 and equal again. 192 ticks differ, more than the 48 that "Accept short settling differences" allows, so the baseline gate (BASELINE_ORIGINAL_MISMATCH) refuses. Nothing is wrong with the macro or
+  with the real playback: `trace-real-playback.csv` is perfectly regular (490 frames of 4 ticks, dt 1/240, time warp 1).
+- **Why.** The real game ran 4 physics steps per display frame (60 FPS); the silent replay took ONE step per `update()` call. The game keeps part of its bookkeeping per `update()` call: the probe file shows the
+  active-object list changing at frame starts in the real playback (ticks 339, 359, 367) and in every tick in the silent replay (339, 357, 366), and the camera moving every 4 ticks against every tick. A portal that
+  depends on that bookkeeping takes effect at another tick. (The exact object at tick 667 is not in the probe window, which only covers the ticks around the first input: the cause is the frame structure as measured,
+  not a proven reading of that one portal.) 0.4.5 already noted the difference ("2 ticks per frame against 1") and only tolerated its small effects.
+- **Fix: the silent replay can step in the display frames of the real playback** (setting `silent-frame-shape`, default `auto`). The grouping (3, 4, 4, 4 ... ticks per `update()` call) is read from the `isLastTick`
+  flags of the real playback's trace (`frameShapeOf`, core/Trace.cpp). With `auto` nothing changes while the gate passes; when it refuses with BASELINE_ORIGINAL_MISMATCH, the baseline is tried again in the real
+  playback's frames (`FwAnalysisJob::retryWithFrames`) and, if THAT equals the real playback tick for tick, every run of the analysis is made that way and the result says so (set-up text and the proof lines).
+  `always` starts in frames, `off` gives 0.4.8 back. Nothing is tuned: if the frame-shaped replay does not equal the real playback either, the refusal names both first differences.
+- **How it steps.** One `update(n/240)` for a group of n ticks; the processCommands hook applies the inputs of each tick inside the loop (as a real playback does) and records, per tick, the state at its start (the same
+  moment as the real trace), the route after it and whether the player died (`simPre` / `simPost`, `stepFrame` in Bridge.cpp). The adapter then reads the ticks one by one, so death, rejoin, horizon, slicing and the
+  prefix hint work as before. The game tests the end of the level after the LAST step of a frame, so in frames the level end is seen at the end of its frame (up to 3 ticks after the single-step run says it).
+- **Limit.** A result made this way is for a playback with the frame structure that was recorded (here 60 FPS). The macro played at another frame rate can differ in the same places.
+- **How to check (about 3 minutes):** Replay the macro to the end (so the trace is of this build), then Analyze. The result's proof lines must say that the silent replay equals the real playback in the display frames
+  of the real playback. If it still refuses, send the new `_trace-compare.csv` and the Geode log lines `GDFWR: the silent replay (one update() call per tick) differs ...`.
+
 ## What changed in 0.4.8 (the report: the same first wave click reads 3 in the level cut after it and 1 in the full level; the ring display stays after a forced replay; clicks delayed after pausing; a Save point)
 **Not run in Geometry Dash.** Cause, fix and limits: `changelog.md`, "0.4.8". Short version:
 - **The odd offset of the first wave press (setting `fw-wave-local`, default on; needs the wave rule).** The first press turns the wave by one slope, its release by two, so for an odd offset the partner would have to

@@ -31,6 +31,13 @@ public:
     SilentRunFacts const& lastFullRun() const { return m_facts; }
     float startX() const { return m_startX; }
 
+    // v0.4.9: step in the display frames of the last real playback (State::frameShape: one update() call per group of ticks) instead of one update() call per tick. The real game
+    // keeps part of its bookkeeping per update() call, so the two differ where that matters (Wave challenge 11: a wave portal 3 ticks apart); the baseline gate still decides whether
+    // this replay equals the real playback. canFrame() = there is a shape to copy and the game is stepped with update(); useFrameShape() asks for it (it takes effect where canFrame()).
+    bool canFrame() const;
+    void useFrameShape(bool on);
+    bool framed() const { return m_wantFrames && canFrame(); }
+
 private:
     struct Active {
         bool on = false;
@@ -42,10 +49,17 @@ private:
         bool prefixDone = false;         // the route of the prefix has been taken over
         RouteSnapshot prev;
         gdfwr::fw::TrialReport rep;
+        // v0.4.9: the display-frame mode (see useFrameShape)
+        bool framed = false;
+        FrameRun fr;                     // the display frame that was stepped last: its ticks are read one by one
+        int frameEnd = 0;                // the first tick that is not in `fr`
+        size_t shapeIdx = 0;             // the next group of State::frameShape
+        RouteSnapshot lastPost;          // the route snapshot after the last tick that was read
     };
     void startRun(gdfwr::fw::TrialRequest const& rq);
     gdfwr::fw::TrialReport finish(gdfwr::fw::TrialRequest const& rq);
     void noteRoute(int tick, RouteSnapshot const& cur);
+    bool stepNextFrame(gdfwr::fw::TrialRequest const& rq, int t);   // v0.4.9: false = the run is over (rep filled: Invalid)
 
     PlayLayer* m_pl;
     Active m_a;
@@ -56,6 +70,7 @@ private:
     double m_deadlineMs = 0.0;
     int m_sliceTicks = 0;
     SilentRunFacts m_facts;
+    bool m_wantFrames = false;   // v0.4.9
 };
 
 }  // namespace gdfwr::game

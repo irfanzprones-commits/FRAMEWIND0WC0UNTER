@@ -50,6 +50,7 @@ gdfwr::fw::EnvironmentInfo RealEngineSimulator::environment() {
     m_startX = playerX(m_pl);
     m_portalX = endPortalX(m_pl);
     e.stepMode = S.stepMode == StepMode::Update ? "update" : "direct";
+    State::get().frameMode = m_wantFrames && canFrame();   // v0.4.9: before the set-up is described
     e.setup = describeSetup();
     e.hashCoverage = "player-core-v1: x, y, y-velocity, speed, gravity, 12 state flags and the held button of each player; dual mode; time warp";
     e.routeCoverage = "player-state transitions only: mode (the mode each player starts in is listed first), gravity side, direction, mirror, speed, dual mode, time warp (no orb, pad, portal-object or trigger hooks)";
@@ -84,6 +85,14 @@ void RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
     restartForSim(m_pl);                      // level from the start; S.sim and the "level ended" flags are cleared
     syncHold(m_pl, Hold{0, 0});
     m_a.prev = routeSnapshot(m_pl);
+    m_a.lastPost = m_a.prev;
+    // v0.4.9: in the display-frame mode the inputs are applied from INSIDE the game's loop (the processCommands hook), as a real playback does
+    S.feed = SimFeed{};
+    m_a.framed = framed();
+    if (m_a.framed) {
+        S.feed.on = true;
+        for (auto const& e : *rq.inputs) S.feed.events.push_back({int(e.tick), e.edge == gdfwr::fw::Edge::Press, int(e.player)});
+    }
     // The route begins with the mode each player STARTS in (tick -1). Without it the mode of an input that comes before the first portal could not be told: a level can
     // start in any mode, and a cube must never be assumed. Every run of a level starts the same way, so the line is the same in all of them.
     for (int i = 0; i < 2; i++) {
@@ -132,6 +141,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const
         for (auto const& ev : *rq.prefixRoute) if (ev.tick >= 0 && ev.tick < m_a.prefix && ev.tick <= m_a.rep.endTick) m_a.rep.route.push_back(ev);
     gdfwr::fw::TrialReport r = std::move(m_a.rep);
     m_a = Active{};
+    S.feed = SimFeed{};   // v0.4.9
     // a run that kept a full trace (a baseline replay or a canary) is the one the comparison with the real playback is about
     if (rq.wantTrace && rq.toCompletion) {
         m_facts.samples = r.samples;
@@ -146,6 +156,61 @@ gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const
         m_facts.setup = m_env.setup;
     }
     return r;
+}
+
+bool RealEngineSimulator::canFrame() const {
+    auto& S = State::get();
+    return !S.frameShape.empty() && S.stepMode == StepMode::Update && S.stepOwnClock && m_probe.moved;
+}
+
+void RealEngineSimulator::useFrameShape(bool on) {
+    m_wantFrames = on;
+    if (m_envReady) {
+        State::get().frameMode = framed();
+        m_env.setup = describeSetup();
+    }
+}
+
+namespace {
+std::string frameInexactText(int tick, int n, int steps, double adv) {
+    char b[520];
+    std::snprintf(b, sizeof b,
+                  "In the display frame that starts at tick %d the game took %d physics step(s) and moved the level clock by %.3f ticks instead of %d steps of exactly 1 tick (1/240 s). This mod only "
+                  "measures 240 TPS physics, so the run is not used. Turn off TPS / physics bypass and anything that changes the game speed, then run Analyze again.", tick, steps, adv, n);
+    return b;
+}
+}  // namespace
+
+// v0.4.9. One display frame of a run: the game takes all the steps of the next group in ONE update() call; the hooks record each step (Bridge.cpp FrameRun). The ticks are read one
+// by one by runTrial afterwards. false = the frame is not usable (a step that was not one 1/240 s physics step): rep is filled and the run is over.
+bool RealEngineSimulator::stepNextFrame(gdfwr::fw::TrialRequest const& rq, int t) {
+    auto& S = State::get();
+    Active& A = m_a;
+    FrameRun& fr = A.fr;
+    fr.first = t;
+    fr.n = A.shapeIdx < S.frameShape.size() ? int(S.frameShape[A.shapeIdx]) : S.frameDefault;
+    A.shapeIdx++;
+    fr.n = std::clamp(fr.n, 1, gdfwr::kMaxFrameTicks);
+    fr.wantSample = rq.wantTrace;
+    fr.hashFrom = rq.wantTrace ? 0 : (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0) ? rq.rejoinAfterTick : INT_MAX;
+    fr.physFrom = rq.physFrom;
+    fr.physTo = rq.physTo;
+    const float warpBefore = m_pl->m_gameState.m_timeWarp;
+    stepFrame(m_pl, fr);
+    A.frameEnd = t + fr.n;
+    S.stepStats.steps += uint64_t(fr.n);
+    // A frame in which the player died or the level ended is not judged (the game may stop its loop there); every other frame must be n whole steps.
+    const bool over = S.sim.dead || S.sim.done || m_pl->m_levelEndAnimationStarted;
+    if (over) return true;
+    bool whole = fr.steps == fr.n && fr.missed == 0;
+    for (auto const& ft : fr.ticks) if (!ft.pre || !ft.post) whole = false;
+    const double adv = (fr.clockAfter - fr.clockBefore) * double(gdfwr::kTps);
+    const bool clockBad = std::fabs(warpBefore - 1.f) < 1e-4f && std::fabs(adv - double(fr.n)) > 2e-3 * double(fr.n);
+    if (whole && !clockBad) return true;
+    A.rep.end = gdfwr::fw::Termination::Invalid;
+    A.rep.invalidTick = t;
+    A.rep.invalidWhy = frameInexactText(t, fr.n, fr.steps, adv);
+    return false;
 }
 
 gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest const& rq) {
@@ -180,12 +245,21 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
                 return p;
             }
         }
+        // v0.4.9: the display-frame mode takes all the steps of a frame at once; the ticks of the frame are then read one by one below, exactly as a single step is
+        if (A.framed && t >= A.frameEnd && !stepNextFrame(rq, t)) return finish(rq);
+        const FrameTick* ft = A.framed ? &A.fr.ticks[size_t(t - A.fr.first)] : nullptr;
+        if (ft && !(ft->pre && ft->post)) {   // the game did not take this tick's step in the frame (it can only be after the frame's end was judged: a death / end frame)
+            rep.end = Termination::Invalid;
+            rep.invalidTick = t;
+            rep.invalidWhy = frameInexactText(A.fr.first, A.fr.n, A.fr.steps, (A.fr.clockAfter - A.fr.clockBefore) * double(gdfwr::kTps));
+            return finish(rq);
+        }
         // The end of the unchanged prefix: the state now is the baseline's state at the start of tick `prefix`. The route of the prefix is the baseline's (taken over here, only
         // for the ticks this run really reached), and the snapshot the next change is measured against is the real one.
         if (A.prefix > 0 && !A.prefixDone && t >= A.prefix) {
             A.prefixDone = true;
             for (auto const& ev : *rq.prefixRoute) if (ev.tick >= 0 && ev.tick < A.prefix) rep.route.push_back(ev);
-            A.prev = routeSnapshot(m_pl);
+            A.prev = ft ? A.lastPost : routeSnapshot(m_pl);
         }
         if (t > rq.hardLimitTick) {
             rep.end = rq.toCompletion ? Termination::Invalid : Termination::Horizon;
@@ -198,12 +272,12 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         // ---- the state at the START of tick t (before the inputs of the tick) ----
         const bool needHash = rq.wantTrace || (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0 && t >= rq.rejoinAfterTick);
         uint64_t h = 0;
-        if (needHash) h = stateHash(m_pl);
+        if (needHash) h = ft ? ft->hash : stateHash(m_pl);
         rep.finalHash = h;
-        if (rq.wantTrace) { rep.hashes.push_back(h); rep.samples.push_back(sampleOf(m_pl)); }
+        if (rq.wantTrace) { rep.hashes.push_back(h); rep.samples.push_back(ft ? ft->sample : sampleOf(m_pl)); }
         if (rq.physFrom >= 0 && t >= rq.physFrom && t <= rq.physTo) {
             if (rep.physFrom < 0) rep.physFrom = t;
-            rep.physHashes.push_back(physicsHash(m_pl));
+            rep.physHashes.push_back(ft ? ft->physHash : physicsHash(m_pl));
         }
         if (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0 && t >= rq.rejoinAfterTick && size_t(t) < rq.baselineHashes->size()) {
             if (h == (*rq.baselineHashes)[size_t(t)]) { if (++A.equalRun == 1) A.equalStart = t; } else A.equalRun = 0;
@@ -211,18 +285,21 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         }
 
         // ---- the inputs of tick t, through the call the real playback uses, then exactly one physics step ----
-        while (A.next < in.size() && in[A.next].tick <= t) {
-            auto const& e = in[A.next++];
-            OwnButton own;   // v0.4.5: the macro's own input: the handleButton hook lets it through and drops every other button change while the game is ours
-            m_pl->handleButton(e.edge == gdfwr::fw::Edge::Press, gdfwr::kJump, e.player == 0);   // [BINDING] as in feedReplay
+        if (!A.framed) {   // (display-frame mode: the hook applied them inside the frame, before the step of this tick)
+            while (A.next < in.size() && in[A.next].tick <= t) {
+                auto const& e = in[A.next++];
+                OwnButton own;   // v0.4.5: the macro's own input: the handleButton hook lets it through and drops every other button change while the game is ours
+                m_pl->handleButton(e.edge == gdfwr::fw::Edge::Press, gdfwr::kJump, e.player == 0);   // [BINDING] as in feedReplay
+            }
+            stepTick(m_pl);
         }
-        stepTick(m_pl);
         rep.endTick = t;
         rep.ticksSimulated++;
         const bool inPrefix = A.prefix > 0 && t < A.prefix;      // v0.4.7: nothing that the baseline has not already shown can happen here; every tick is still stepped
-        if (!inPrefix) noteRoute(t, routeSnapshot(m_pl));
+        if (!inPrefix) noteRoute(t, ft ? ft->route : routeSnapshot(m_pl));
+        if (ft) A.lastPost = ft->route;
 
-        if (S.sim.dead) {
+        if (ft ? ft->dead : S.sim.dead) {
             rep.end = Termination::Died;
             rep.deathTick = t;
             rep.diedMask = S.sim.diedMask;
@@ -231,7 +308,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         }
         // This mod measures 240 TPS physics and nothing else: a tick in which the game did not take exactly one 1/240 s step is not a tick of that physics.
         // The run says nothing about the macro and is never counted.
-        if (stepWasInexact()) {
+        if (!A.framed && stepWasInexact()) {
             rep.end = Termination::Invalid;
             rep.invalidTick = t;
             rep.invalidWhy = inexactText(t, S.lastStep);
@@ -239,7 +316,9 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         }
         // The end of the level. The hooks of playEndAnimationToPos / levelComplete set sim.done and the game's own end flag is read by levelEndReason: both
         // are the GAME saying so. The end-portal position rule is the safety net; the result says when it was the one that ended the run (endVia).
-        if (char const* how = S.sim.done ? "game end hook" : inPrefix ? nullptr : levelEndReason(m_pl, m_startX)) {
+        // (display-frame mode: the game tests the end after the LAST step of a frame, so only the last tick of a frame can be the end)
+        const bool endHere = !A.framed || t == A.frameEnd - 1;
+        if (char const* how = !endHere ? nullptr : S.sim.done ? "game end hook" : inPrefix ? nullptr : levelEndReason(m_pl, m_startX)) {
             rep.end = Termination::LevelEnd;
             rep.endVia = how;
             return finish(rq);

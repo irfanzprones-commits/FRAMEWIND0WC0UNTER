@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.8",
+	"version": "v0.4.9",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -159,6 +159,17 @@
 			"name": "Accept short settling differences",
 			"description": "ON (default, 0.4.5). The real playback and the silent replay may differ at a few ticks right after the player lands on a surface (x equal, y within 1 unit, the vertical speed jumping for a few ticks) and be equal again afterwards, because the real game calls the physics with another frame structure. ON = that does not stop Analyze; the result says which ticks it was. OFF = any difference at all stops it (0.4.4).",
 			"default": true
+		},
+		"silent-frame-shape": {
+			"type": "string",
+			"name": "Silent replay in the display frames of the real playback",
+			"description": "The real game runs its physics steps in display frames (60 FPS = 4 steps per frame) and keeps some of its bookkeeping per frame; the old silent replay took one step per update() call. auto (default, 0.4.9): when the silent replay does not equal the real playback, it is tried again in the same groups of steps as the real playback (the baseline gate still decides; nothing is adjusted to agree). always: start in display frames. off: never (0.4.8). Needs a real playback of the macro (Replay) before Analyze.",
+			"default": "auto",
+			"one-of": [
+				"auto",
+				"always",
+				"off"
+			]
 		},
 		"fw-baseline-replays": {
 			"type": "int",

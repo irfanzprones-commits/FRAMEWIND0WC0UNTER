@@ -20,6 +20,8 @@ struct FwSettings {
     bool tracePlayback = true;          // setting "trace-playback": the real playback is recorded at all
     double minSliceMs = 14.0;           // v0.4.7, setting "fw-min-slice-ms": the analysis gets at least this much of every frame
     bool hideWorld = true;              // v0.4.7, setting "fw-hide-world": the level is not drawn behind the progress window
+    std::string frameShape = "auto";    // v0.4.9, setting "silent-frame-shape": auto = when the silent replay does not equal the real playback, try it again in the display frames of the real playback;
+                                        // always = start with the display frames; off = never (0.4.8)
     bool acceptTransient = true;        // v0.4.5, setting "fw-accept-transient": short settling differences between the silent replay and the real playback do not refuse the measurement
 };
 FwSettings readFwSettings();
@@ -65,6 +67,9 @@ private:
     void buildFile();
     void explainRefusal(gdfwr::fw::BaselineFailure const& f);
     void runProbeStep();   // v0.4.4
+    std::unique_ptr<gdfwr::fw::Engine> makeEngine();   // v0.4.9: the engine of this job (also the second one, when the baseline is tried again in display frames)
+    void planFrames();                                 // v0.4.9: the frame shape of the last real playback, for the silent replay
+    bool retryWithFrames();                            // v0.4.9: true = the baseline did not equal the real playback and a new engine now tries it in display frames
     void hideWorld();      // v0.4.7: stop drawing the level objects while the analysis runs (the simulation does not need them drawn)
     void showWorld();      // ... and draw them again; safe to call any number of times
 
@@ -76,6 +81,10 @@ private:
     std::vector<gdfwr::Action> m_actions;
     uint64_t m_macroHash = 0;
     std::unique_ptr<gdfwr::fw::Engine> m_engine;
+    gdfwr::fw::EngineOptions m_opt;          // v0.4.9: what the engine was made from (a second engine is made from the same)
+    gdfwr::fw::ResultHeader m_header;
+    bool m_framesTried = false;              // v0.4.9: the baseline was tried again in display frames
+    std::string m_singleStepFailure;         // ... and this is what the first try (one update() call per tick) said
     bool m_finished = false, m_nothing = false, m_cancelled = false, m_stoppedEarly = false;
     bool m_savePoint = false;     // v0.4.8
     int m_resumedWindows = 0;     // v0.4.8
