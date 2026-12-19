@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.6",
+	"version": "v0.4.8",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -73,6 +73,9 @@
 		"utility",
 		"gameplay"
 	],
+	"dependencies": {
+		"geode.node-ids": ">=1.24.0"
+	},
 	"settings": {
 		"title-recording": {
 			"type": "title",
@@ -187,11 +190,17 @@
 			"description": "On (default): in the wave, a click that turns the wave from FLAT ground (the first press of a level, a press that leaves a floor or ceiling) moves its partner click by HALF as far, not by the same number of ticks, because that turn changes the height only half as much as the release does. This keeps the wave on its recorded path, so such a click gets the window it really has (3 where 0.4.5 said 1 or 2, depending on the tick the macro happened to be recorded at). Clicks between two slopes are not affected. Used with 'Which clicks move' = linked only. Off: the plain linked rule of 0.4.5. A result made with the other setting is never reused.",
 			"default": true
 		},
+		"fw-wave-local": {
+			"type": "bool",
+			"name": "Wave: judge the leftover half tick until the next click",
+			"description": "On (default; needs 'Wave: keep the height when a click moves'): moving the first press of a wave by an ODD number of ticks cannot keep the height exactly, because the partner would have to move by half a tick. Whole ticks leave the wave one slope too high or too low for the rest of the level, so until 0.4.7 the click read as narrow as the TIGHTEST place far later in the level (1 in the full level, 3 in the same level cut after the click). With this on, such an offset is judged until the NEXT click of the same player has acted: the click, the stretch to its partner and the stretch to the next click must be survived; what comes after is that next click's own window. Such an offset is listed in the note of the window and its sample says 'local'. Off: every pass is a run to the end of the level (0.4.6 and 0.4.7). A result made with the other setting is never reused.",
+			"default": true
+		},
 		"fw-scan-range": {
 			"type": "int",
 			"name": "Scan range (ticks)",
 			"description": "Every whole tick from -N to +N around a click is tested; the search never stops at the first failure, so passing gaps are found. A side that still passes at its outer edge is extended further. A gap further out than the range can be missed: every result says which range was tested.",
-			"default": 12,
+			"default": 6,
 			"min": 4,
 			"max": 30
 		},
@@ -217,10 +226,43 @@
 		"fw-screen-ticks": {
 			"type": "int",
 			"name": "Screening length (ticks after the click)",
-			"description": "How long the short runs are followed after the last changed click. 480 ticks = 2 seconds. A run that has returned to the verified run for 60 ticks in a row stops earlier.",
-			"default": 480,
+			"description": "How long the short runs are followed after the last changed click. 240 ticks = 1 second. A run that has returned to the verified run for the rejoin length in a row stops earlier.",
+			"default": 240,
 			"min": 120,
 			"max": 2400
+		},
+		"fw-rejoin-ticks": {
+			"type": "int",
+			"name": "Rejoin length (ticks)",
+			"description": "A short run stops early once its state has equalled the verified run for this many ticks in a row. Shorter = faster; the passes that decide a window's edges are re-run to the end of the level anyway (see the horizon setting).",
+			"default": 24,
+			"min": 8,
+			"max": 240
+		},
+		"fw-repeats": {
+			"type": "string",
+			"name": "Re-run the edges to check stability",
+			"description": "auto (default): only in a level with random triggers; elsewhere the game was already proven to repeat itself by the baseline replays and the re-checks between inputs. always: run both samples of every edge once more. never: no repeats. The result says how many repeats were used.",
+			"default": "auto",
+			"one-of": [
+				"auto",
+				"always",
+				"never"
+			]
+		},
+		"fw-min-slice-ms": {
+			"type": "int",
+			"name": "Least time per frame for the analysis (ms)",
+			"description": "While an analysis runs, each frame gives it at least this many milliseconds (the rest of the frame draws the progress window). Higher = faster analysis, a less smooth progress bar.",
+			"default": 14,
+			"min": 4,
+			"max": 40
+		},
+		"fw-hide-world": {
+			"type": "bool",
+			"name": "Do not draw the level during an analysis",
+			"description": "The level is hidden behind the progress window while the analysis runs, so the game does not draw thousands of objects every frame. It is shown again when the analysis ends. This does not change any measurement.",
+			"default": true
 		},
 		"fw-canary-every": {
 			"type": "int",

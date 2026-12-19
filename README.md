@@ -55,6 +55,22 @@ The old risk (restoring game states with practice checkpoints) is gone: every ru
 2. **The state hash is `player-core-v1`, not the full game state**, and the **route signature sees player-state changes only** (no orb / pad / trigger hooks). Edge samples are therefore confirmed by runs to the end of the level, and every result says what it covers.
 3. **No fast tier yet.** Every run replays from the level start: correct, but slow on long macros. Speed has not been measured in the game.
 
+## What changed in 0.4.8 (the report: the same first wave click reads 3 in the level cut after it and 1 in the full level; the ring display stays after a forced replay; clicks delayed after pausing; a Save point)
+**Not run in Geometry Dash.** Cause, fix and limits: `changelog.md`, "0.4.8". Short version:
+- **The odd offset of the first wave press (setting `fw-wave-local`, default on; needs the wave rule).** The first press turns the wave by one slope, its release by two, so for an odd offset the partner would have to
+  move half a tick: whole ticks leave the wave one slope off for the rest of the level, and the run died far later at the tightest click (`wave`: tick 101, the third click). Such an offset is now judged until the NEXT
+  click of the same player has acted (`proof: "local"`, listed in the note of the window, `horizon: "screen:N"` when an edge of the window is such an offset); every other offset is still a run to the end. Off gives 0.4.7 back.
+  How to check (5 minutes): analyse a wave level, then the same macro in the level cut after the second click; the first ring must read the same. With the setting off the full level reads 1 with a hole at +1.
+- **Ring display.** Every display a Replay made is remembered and ended when a playback starts or stops, the level restarts or is set up, or the game is resumed with no playback; it also ends itself when its playback is over
+  or the level clock goes back. I could not reproduce your case without the game: if rings still stay, the Geode log is what I need (see `changelog.md`).
+- **Pause during a playback.** In the wave and the ship the macro's hold is now pressed again through the game's own button path in the first tick after the resume (it used to be a flag write only). The log says how often
+  the game was resumed, how many holds were pressed again and whether any call skipped ticks. Not proven to be the cause of what you saw.
+- **Save point** (button next to Cancel on the measuring window): stops, keeps the finished windows, shows them and saves the file when it already has a name; the next Analyze of the same macro continues from it.
+- **Version** in `CMakeLists.txt` was 0.4.5 and ended up in every result file; it is 0.4.8 now and `tests/syntax_check.sh` compares it with `mod.json`. Result format 5 (formats 1 to 4 still load).
+
+## What changed in 0.4.7 (faster analysis)
+**Not run in Geometry Dash.** See `changelog.md`, "0.4.7": fewer runs per click (scan range 6, repeats only with random triggers, shorter screening), a hint that lets a trial skip checks on the unchanged prefix, a bigger slice of each frame, and the level not drawn during an analysis. Settings you saved keep their old values.
+
 ## What changed in 0.4.6 (the report: the first wave ring reads 1 from tick 37 and 2 from tick 36, it is 3; a "70+" ring; every simulation counts an attempt)
 **Not run in Geometry Dash.** Cause, fix and limits: `changelog.md`, "0.4.6"; evidence and open gaps: `docs/ANALYSIS_STATUS.md`, section 0 and gap 30. Short version:
 - **Wave rule (setting `fw-wave-rule`, default on; linked model only).** The first press of a wave leaves flat ground: it turns the wave by ONE slope, its release by TWO. Moving both by the same number of ticks

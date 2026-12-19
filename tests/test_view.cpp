@@ -737,6 +737,24 @@ TEST(the_explanation_names_the_wave_rule_only_when_it_was_asked_for_with_the_lin
     CHECK_EQ(explainLines(&r).size(), size_t(4));                                       // both rules: both are named
 }
 
+TEST(the_explanation_names_the_leftover_half_tick_only_with_the_wave_rule_and_the_option) {
+    fw::ResultStore r;
+    r.header.options.windowModel = int(fw::WindowModel::Linked);
+    r.header.options.waveRule = true;
+    CHECK_EQ(explainLines(&r).size(), size_t(3));                                       // the wave rule alone: as before
+    r.header.options.waveLocal = true;
+    const auto on = explainLines(&r);
+    CHECK_EQ(on.size(), size_t(4));
+    int lines = 0;
+    for (const auto& l : on) if (l.find("LEFTOVER HALF TICK") != std::string::npos) {
+        lines++;
+        CHECK(l.find("NEXT click") != std::string::npos && l.find("local") != std::string::npos && l.find("Wave: judge the leftover half tick until the next click") != std::string::npos);
+    }
+    CHECK_EQ(lines, 1);
+    r.header.options.waveRule = false;                                                   // (not a valid result: the option belongs to the rule)
+    for (const auto& l : explainLines(&r)) CHECK(l.find("LEFTOVER HALF TICK") == std::string::npos);
+}
+
 TEST(the_explanation_names_the_tap_rule_only_when_it_was_used) {
     toy::Game g; g.lvl = threeSpikes(); g.reportsMode = true;
     auto m = measure(g, threeJumps(), 450, tapQuick());

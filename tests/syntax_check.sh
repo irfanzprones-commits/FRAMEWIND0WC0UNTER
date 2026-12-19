@@ -5,6 +5,9 @@
 cd "$(dirname "$0")/.."
 VER=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"v\{0,1\}\([0-9][0-9A-Za-z.+-]*\)".*/\1/p' mod.json | head -1)
 [ -n "$VER" ] || { echo "cannot read the version from mod.json"; exit 1; }
+# v0.4.8: CMakeLists.txt said 0.4.5 for three releases, and the version that the program writes into every result (GDFWR_VERSION) comes from there, not from mod.json
+CMV=$(sed -n 's/^project(GDFWR VERSION \([0-9][0-9.]*\)).*/\1/p' CMakeLists.txt | head -1)
+[ "$CMV" = "$VER" ] || { echo "CMakeLists.txt says version '$CMV' but mod.json says '$VER': the results would carry the wrong one"; exit 1; }
 for f in src/game/*.cpp src/ui/*.cpp src/main.cpp; do
   ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
       -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" "$f" || exit 1

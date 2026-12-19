@@ -426,6 +426,175 @@ static void testConfirmationProtectsAgainstAHashThatMissesState() {
 }
 
 
+// ---- v0.4.7: the unchanged prefix, the clock poll and the repeats option ---------------------------------------------------------------------------------------------------
+// What these prove: a run that is told its prefix is the baseline's (TrialRequest::prefixSafeUntilTick) reports EXACTLY what the same run reports without the hint (end, ticks,
+// hashes, route with its ticks, final hash, cost); the engine's measurement is the same with and without the hints; and the options that cut work say so in the result.
+// What they cannot prove: that the real game is as deterministic as the fake one (that is what the baseline replays and the canaries are for).
+static bool sameRoute(F::Route const& a, F::Route const& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++)
+        if (!a[i].sameAs(b[i]) || a[i].tick != b[i].tick) return false;
+    return true;
+}
+static bool sameReport(F::TrialReport const& a, F::TrialReport const& b) {
+    return a.pending == b.pending && a.end == b.end && a.endTick == b.endTick && a.deathTick == b.deathTick && a.diedMask == b.diedMask && a.rejoinStart == b.rejoinStart &&
+           a.finalHash == b.finalHash && a.ticksSimulated == b.ticksSimulated && a.hashes == b.hashes && a.physHashes == b.physHashes && a.physFrom == b.physFrom &&
+           a.samples.size() == b.samples.size() && sameRoute(a.route, b.route) && a.endVia == b.endVia;
+}
+static void prepareHintLevel(FakeGame& g) {
+    g.shipAtTick = 40;           // a route event inside every prefix
+    g.flipAtTick = 200;          // a route event after the first click, before the second
+    g.obstacles = {{230, 161, 170}, {330, 291, 300}};
+}
+static void testAnUnchangedPrefixGivesTheSameReportWithOrWithoutTheHint() {
+    Rig r;
+    prepareHintLevel(r.game);
+    r.sim.environment();
+    const auto base = macro({{165, 1}, {180, 0}, {300, 1}, {310, 0}});
+    const auto baseRep = run(r.sim, base, full(), 1);
+    CHECK(baseRep.end == F::Termination::LevelEnd && baseRep.route.size() == 3);   // start mode, ship at 40, gravity at 200
+    uint64_t id = 10;
+    int compared = 0;
+    for (size_t index : {size_t(0), size_t(1), size_t(2), size_t(3)}) {
+        std::vector<int> taus = {-7, -1, 1, 3, 9};
+        if (index == 2) taus.insert(taus.end(), {-102, -101, -100});       // the first changed tick becomes 198, 199, 200: right at the route event of tick 199
+        for (int tau : taus) {
+            auto in = base;
+            in[index].tick += tau;
+            std::stable_sort(in.begin(), in.end(), [](F::InputEvent const& a, F::InputEvent const& b) { return a.tick < b.tick; });
+            const int first = std::min(base[index].tick, in[index].tick);
+            for (int variant = 0; variant < 3; variant++) {
+                F::TrialRequest plain;                                        // 0: a screening run with an early stop, 1: a run to the end with the full trace, 2: the same in time slices
+                if (variant == 0) { plain.horizonTick = in[index].tick + 480; plain.rejoinAfterTick = std::max(base[index].tick, in[index].tick) + 1; plain.rejoinTicks = 60; plain.baselineHashes = &baseRep.hashes; }
+                else plain = full();
+                F::TrialRequest hinted = plain;
+                hinted.prefixSafeUntilTick = first;
+                hinted.prefixRoute = &baseRep.route;
+                if (variant == 2) r.sim.setSliceTicks(37);
+                const auto a = run(r.sim, in, plain, id++);
+                const auto b = run(r.sim, in, hinted, id++);
+                r.sim.setSliceTicks(0);
+                CHECK(sameReport(a, b));
+                compared++;
+            }
+        }
+    }
+    CHECK_EQ(compared, 69);
+    // a hint that reaches past the end of a run that dies inside it must not invent route events of ticks that were never run
+    {
+        r.game.obstacles = {{100, 1, 2}};                                       // the player dies at tick 100 whatever it does
+        auto in = base;
+        F::TrialRequest plain = full(), hinted = full();
+        hinted.prefixSafeUntilTick = 300; hinted.prefixRoute = &baseRep.route;   // a (wrong) hint: the run does not even reach the prefix
+        const auto a = run(r.sim, in, plain, id++);
+        const auto b = run(r.sim, in, hinted, id++);
+        CHECK(a.end == F::Termination::Died && b.end == F::Termination::Died && sameRoute(a.route, b.route) && a.deathTick == 100);
+    }
+}
+struct HintRecorder final : F::ISimulator {
+    F::ISimulator& inner;
+    bool strip = false;
+    int randomTriggers = -1;
+    int runs = 0, hinted = 0, maxHint = 0, tooLate = 0;
+    std::vector<F::InputEvent> baseInputs;      // when set: a hint later than the first tick at which a request differs from these is counted in `tooLate`
+    uint64_t lastId = ~uint64_t(0);
+    explicit HintRecorder(F::ISimulator& s) : inner(s) {}
+    F::EnvironmentInfo environment() override { auto e = inner.environment(); if (randomTriggers >= 0) e.randomTriggers = randomTriggers; return e; }
+    F::TrialReport runTrial(F::TrialRequest const& rq) override {
+        F::TrialRequest q = rq;
+        if (rq.id != lastId) { lastId = rq.id; runs++; if (!strip && rq.prefixSafeUntilTick > 0) {
+                hinted++; maxHint = std::max(maxHint, rq.prefixSafeUntilTick);
+                if (!baseInputs.empty() && rq.inputs) {
+                    auto const& a = baseInputs; auto const& b = *rq.inputs;
+                    size_t i = 0;
+                    while (i < a.size() && i < b.size() && a[i] == b[i]) i++;
+                    int first = INT_MAX;
+                    if (i < a.size()) first = std::min(first, a[i].tick);
+                    if (i < b.size()) first = std::min(first, b[i].tick);
+                    if (rq.prefixSafeUntilTick > first) tooLate++;
+                }
+            } }
+        if (strip) { q.prefixSafeUntilTick = 0; q.prefixRoute = nullptr; }
+        return inner.runTrial(q);
+    }
+};
+static void testTheEngineMeasuresTheSameWithAndWithoutPrefixHints() {
+    int tooLate = 0;
+    auto measure = [&tooLate](bool strip, int* hinted, int* runs, int* maxHint, uint64_t* ticks) {
+        Rig r;
+        prepareHintLevel(r.game);
+        r.sim.environment();
+        HintRecorder rec(r.sim);
+        rec.strip = strip;
+        rec.baseInputs = macro({{165, 1}, {180, 0}, {300, 1}, {310, 0}});
+        F::EngineOptions o;
+        o.canaryEvery = 30;
+        F::Engine e(rec, macro({{165, 1}, {180, 0}, {300, 1}, {310, 0}}), o, F::ResultHeader{});
+        e.run();
+        tooLate += rec.tooLate;
+        *hinted = rec.hinted; *runs = rec.runs; *maxHint = rec.maxHint; *ticks = e.result().header.ticksSimulated;
+        return e.result();
+    };
+    int h1, n1, m1, h2, n2, m2; uint64_t t1, t2;
+    const auto with = measure(false, &h1, &n1, &m1, &t1);
+    const auto without = measure(true, &h2, &n2, &m2, &t2);
+    CHECK(with.complete && without.complete && with.records.size() == without.records.size() && with.records.size() == 4);
+    for (size_t i = 0; i < with.records.size() && i < without.records.size(); i++) {
+        auto const &a = with.records[i], &b = without.records[i];
+        CHECK(a.status == b.status && a.effective == b.effective && a.raw == b.raw && a.trials == b.trials && a.samples.size() == b.samples.size() && a.note == b.note &&
+              a.screenFalsePasses == b.screenFalsePasses && a.limitEarly == b.limitEarly && a.limitLate == b.limitLate);
+    }
+    CHECK((with.records[0].effective == F::IntervalSet::fromPieces({{-4, 5}})));
+    CHECK((with.records[2].effective == F::IntervalSet::fromPieces({{-9, 0}})));
+    CHECK_EQ(n1, n2);                                                     // the same runs ...
+    CHECK_EQ(t1, t2);                                                     // ... at the same cost in ticks (the prefix is still stepped: this is not a snapshot tier)
+    CHECK(h1 > 0 && h1 < n1);                                             // the baseline replays, the dead-click probe and the canaries carry no hint ...
+    CHECK(m1 > 0 && m1 <= 999);                                           // ... every hint is inside the run
+    CHECK_EQ(h2, 0);                                                      // stripped: none arrived
+    CHECK_EQ(tooLate, 0);                                                 // no hint ever named a tick later than the first one at which the request differs from the baseline
+}
+static void testTheClockIsReadEvery64TicksAndEveryCallMovesTheRunOn() {
+    Rig r;
+    r.sim.environment();
+    const auto in = macro({{165, 1}, {180, 0}});
+    F::TrialRequest rq = full(); rq.id = 77; rq.inputs = &in;
+    r.sim.setSliceDeadline(1.0);                                          // a deadline long past: the first poll ends the slice
+    const auto p = r.sim.runTrial(rq);                                    // the run starts from the level start: the game's clock is the number of ticks this call ran
+    CHECK(p.pending);
+    CHECK_EQ(r.game.tick, 63);
+    r.sim.setSliceDeadline(0.0);
+    F::TrialReport fin;
+    for (int i = 0; i < 100 && (fin = r.sim.runTrial(rq), fin.pending); i++) {}
+    CHECK(!fin.pending && fin.end == F::Termination::LevelEnd && fin.endTick == 999);
+}
+static void testRepeatsAreOnlyDroppedWhenTheOptionIsOnAndTheLevelHasNoRandomTrigger() {
+    auto measure = [](bool onlyRandom, int randomTriggers, uint32_t* trials, int* optRepeats) {
+        Rig r;
+        r.game.obstacles = {{230, 161, 170}};
+        r.sim.environment();
+        HintRecorder rec(r.sim);
+        rec.randomTriggers = randomTriggers;
+        F::EngineOptions o;
+        o.canaryEvery = 0;
+        o.search.repeats = 1;
+        o.repeatsOnlyWithRandom = onlyRandom;
+        F::Engine e(rec, macro({{165, 1}, {180, 0}}), o, F::ResultHeader{});
+        e.run();
+        *trials = e.result().records[0].trials;
+        *optRepeats = e.result().header.options.repeats;
+        return e.result().records[0].effective;
+    };
+    uint32_t tOff, tOn, tRandom, tNever; int rOff, rOn, rRandom, rNever;
+    const auto wOff = measure(false, 0, &tOff, &rOff);
+    const auto wOn = measure(true, 0, &tOn, &rOn);
+    const auto wRandom = measure(true, 3, &tRandom, &rRandom);
+    CHECK(wOff == wOn && wOff == wRandom && wOff == F::IntervalSet::fromPieces({{-4, 5}}));   // the window is the same
+    CHECK_EQ(rOff, 1); CHECK_EQ(rOn, 0); CHECK_EQ(rRandom, 1);            // the result says what was used
+    CHECK(tOn < tOff);                                                    // fewer runs without repeats ...
+    CHECK_EQ(tRandom, tOff);                                              // ... but a level with random triggers keeps them
+    (void)tNever; (void)rNever;
+}
+
 // ---- v0.4.4: the probe (game side) against the fake game ------------------------------------------------------------------------------------------------------------------
 // What these tests prove: the text of a dump has what it must have and leaves out what it must leave out; the real-playback recorder keeps its window and the
 // ticks before a death; the probe runs every set-up, compares with the real death with the core's rules, adopts the right one, saves it, puts everything back,
@@ -968,6 +1137,10 @@ int main() {
     testAnInexactStepIsInvalidAndSaysWhy();
     testEngineMeasuresAWindowThroughTheRealAdapter();
     testConfirmationProtectsAgainstAHashThatMissesState();
+    testAnUnchangedPrefixGivesTheSameReportWithOrWithoutTheHint();
+    testTheEngineMeasuresTheSameWithAndWithoutPrefixHints();
+    testTheClockIsReadEvery64TicksAndEveryCallMovesTheRunOn();
+    testRepeatsAreOnlyDroppedWhenTheOptionIsOnAndTheLevelHasNoRandomTrigger();
     testProbeDumpHasTheCollisionMachineryAndLeavesOutTheRest();
     testProbeRealRecorderKeepsItsWindowAndTheTicksBeforeADeath();
     testProbeFindsTheSetUpThatReproducesARealDeath();

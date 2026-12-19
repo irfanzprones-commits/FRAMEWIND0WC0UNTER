@@ -51,7 +51,9 @@ public:
     float getScale() const { return m_scale; }
     void setAnchorPoint(CCPoint) {}
     void ignoreAnchorPointForPosition(bool) {}
-    void setVisible(bool) {}
+    void setVisible(bool v) { m_vis = v; }
+    bool isVisible() const { return m_vis; }
+    bool m_vis = true;
     void setTag(int) {}
     int getTag() { return 0; }
     CCSize getContentSize() { return {}; }
@@ -82,7 +84,7 @@ public:
 };
 class CCTexture2D : public CCObject {};
 class CCTextureCache { public: static CCTextureCache* get() { static CCTextureCache c; return &c; } CCTexture2D* addImage(char const*, bool skipSuffix) { (void)skipSuffix; return nullptr; } };
-class CCMenuItem : public CCNode {};
+class CCMenuItem : public CCNode { public: virtual void setEnabled(bool) {} };   // cocos2d::CCMenuItem::setEnabled (v0.4.8: the Save point button)
 class CCMenuItemSprite : public CCMenuItem { public: void setNormalImage(CCNode*) {} };
 class CCArray { public: unsigned count() { return unsigned(m_items.size()); } std::vector<CCObject*> m_items; };   // v0.4.4: tests put objects into it (CCArrayExt below returns them)
 class CCScheduler { public: bool isTargetPaused(CCObject*) { return false; } void pauseTarget(CCObject*) {} void resumeTarget(CCObject*) {} };

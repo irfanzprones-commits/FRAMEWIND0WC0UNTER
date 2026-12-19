@@ -8,7 +8,22 @@ This is the honest ledger of the rebuild described in `ANALYSIS_AUDIT.md`; secti
 
 The environment this was built in had a C++ compiler only: no Geode SDK, no CMake, no network, no game. Everything below is read in that light.
 
-## 0. What 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+## 0. What 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+
+### 0.4.8: the leftover half tick, the ring display, the resume of a playback, Save point (not run in the game)
+- **Proven by the owner's files `wave_2026-12-17_1845` and `wave_2_2026-12-17_1850` (same level, the second cut after the release at tick 75):** the first press (tick 35, window 0..+2 in both) reads 3 in the cut level and 1 in the full level,
+  where offset +1 died at tick 101 and +2 passed (a hole at +1, `pieces: 2`). The probe dump gives the geometry (wave on the floor at y 96, +4.8 per tick, x +2.4): a press at 36 with the release at 76 puts the wave +4.8 high for the rest of
+  the level, and the third click (press 100) has less than 4.8 of room above the bottom of the V: the recorded death at (245, 182) on tick 101 is exactly the path (168 + 4.8 at tick 100, +4.8 at tick 101, plus the step = 182.4) and the same
+  obstacle as the third click's own early edge, (242, 182) on tick 100. So the silent replay's numbers agree with each other and with the geometry; that the REAL game agrees at moved macros is gap 24, unchanged. The 2-minute check that separates the two explanations is in `changelog.md` (first press 36, release 76 and 75, real Replay). The release with partner 75 (-4.8) also died (the recorded sample is the last candidate tried).
+  No whole-tick macro can pay the half tick back: every later turn is two slopes, so the error stays an odd number of slopes (the 0.4.6 note "the ones that really finish" was for a level whose later corridors were wide enough to take it).
+- **A definition change, not a bug fix, and said so:** with `fw-wave-local` an odd offset is judged until the next click of the player (`PassProof::Local`, no confirming run, listed in the note). It makes the first press read what the click itself allows; it does
+  NOT claim that the macro with that press moved finishes the level (in `wave` it does not, with any whole-tick release). Off gives 0.4.7. **TESTED (toy):** `tests/test_analysis_h.cpp` (a replica of the two levels), 14 new mutants, all caught.
+- **Not proven:** that the real game agrees with the local runs (gap 24 is unchanged); that the ring display leak was the one the code now ends (I found no leak on paper; every path that could leave one now ends it); that a pause delays the clicks, and that
+  pressing the hold again fixes it. The new Geode log lines are the evidence to send (`changelog.md`, 0.4.8). **SYNTAX-CHECKED ONLY:** the ring display, resume, Save point and button code (`tests/syntax_check.sh`, which now also compares the CMake version with `mod.json`).
+- **Save point** reuses `Engine::resumeFrom` (TESTED in `test_analysis_c.cpp` and `test_analysis_d.cpp`: finished windows are kept only for the same inputs, baseline and options; a cut-off window is measured again).
+
+### 0.4.7: speed (not run in the game)
+See `changelog.md`, "0.4.7". Measurements are unchanged by design: the prefix hint only skips checks whose answer the baseline already shows (tested: identical reports with and without it), and the cheaper defaults (scan range 6, no repeats without random triggers, 240-tick screening, 24-tick rejoin) are recorded in every result's options. Unmeasured in the game: the actual speed-up, and whether hiding the object layer changes anything (it should not: the physics step does not read visibility).
 
 ### 0.4.6: the wave rule, the 24-tick ring cap and the attempt counters (not run in the game)
 - **Proven by the owner's files of "unnamed 69" (2026-12-15 2030 and 2033):** the real playback shows the wave flat on the floor before the first press (vertical speed 0.0) and +9.6 after it, and +9.6 -> -9.6 at the release, so the press is a turn of one slope and the release a turn of two; the height after the release is `96 + 4.8 * (2 * release - press - t)` (278.4 vs 283.2 at tick 77 for presses at 37 and 36). The linked rule of 0.4.1 moved press and release by the same offset, which leaves a lasting offset of 4.8 units per tick; from the press at 37 it read 1 (36+75 and 35+74 die at tick 100), from 36 it read 2 (35+75 passes, 34+74 dies at 63, 37+77 dies at 76). The macros that finish in the two runs together are 37+76, 36+76 and 35+75; no press at 38 or later and none at 34 or earlier passes: **3**, the owner's count.
