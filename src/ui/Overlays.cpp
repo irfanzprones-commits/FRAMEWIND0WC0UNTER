@@ -296,8 +296,25 @@ void ReplayHud::clear() {
     for (auto& r : m_rings) if (r.node) r.node->removeFromParent();
     m_rings.clear();
 }
+// v0.4.8: the display goes back to the start of a playback: no ring, every counter at 0, no precision.
+void ReplayHud::resetAll() {
+    this->clear();
+    m_count.fill(0);
+    m_windows.clear();
+    this->refreshText();
+}
 // No growing, no sudden end: full strength at once, a steady hold, then a slow fade (ringOpacity in core/Metrics).
 void ReplayHud::update(float dt) {
+    // v0.4.7: a HUD that the playback state no longer holds belongs to a playback that is over (it was replaced or stopped without this node being removed): it must not
+    // go on drawing its rings in the next attempt.
+    // v0.4.8: also when no playback is active any more, when the play layer is another one, and (below) when the level clock went back: a restart of the level (death,
+    // the game's Restart, a checkpoint, Replay pressed again) ends what this display was showing, whichever way the playback state was left.
+    auto& st = game::State::get();
+    auto* pl = PlayLayer::get();
+    if (st.replay.hud.data() != static_cast<CCNode*>(this) || !st.replay.active || !pl || (m_pl && m_pl != pl)) { this->clear(); this->removeFromParent(); return; }
+    const double clock = pl->m_gameState.m_levelTime;
+    if (m_clock >= 0.0 && clock + 0.001 < m_clock) this->resetAll();
+    m_clock = clock;
     for (auto& r : m_rings) {
         r.age += dt;
         if (r.follow) this->placeRing(r);
@@ -347,9 +364,22 @@ bool ProgressPopup::init(std::string const& title, Hooks h) {
     m_info = label("", "chatFont.fnt", 0.6f, {0.f, 1.f});
     m_mainLayer->addChildAtPosition(m_info, Anchor::BottomLeft, {w * 0.1f, hgt * 0.55f}, false);
     auto btn = CCMenuItemSpriteExtra::create(skin::textButton("Cancel"), this, menu_selector(ProgressPopup::onClose));
-    m_buttonMenu->addChildAtPosition(btn, Anchor::Bottom, {0.f, hgt * 0.1f});
+    if (m_h.savePoint) {   // v0.4.8: Save point stops like Cancel but KEEPS what is measured and shows it; Analyze then continues from there
+        m_buttonMenu->addChildAtPosition(btn, Anchor::Bottom, {w * 0.15f, hgt * 0.1f});
+        m_saveBtn = CCMenuItemSpriteExtra::create(skin::textButton("Save point", skin::Look::Off), this, menu_selector(ProgressPopup::onSavePoint));
+        m_saveBtn->setEnabled(false);
+        m_buttonMenu->addChildAtPosition(m_saveBtn, Anchor::Bottom, {-w * 0.15f, hgt * 0.1f});
+    } else {
+        m_buttonMenu->addChildAtPosition(btn, Anchor::Bottom, {0.f, hgt * 0.1f});
+    }
     this->schedule(schedule_selector(ProgressPopup::tick), 0.f);
     return true;
+}
+void ProgressPopup::onSavePoint(CCObject*) {
+    if (m_finished || !m_h.savePoint) return;
+    if (m_h.canSavePoint && !m_h.canSavePoint()) return;   // nothing is measured yet: there is nothing to keep (the button is grey)
+    m_h.savePoint();
+    this->finish();
 }
 void ProgressPopup::tick(float dt) {
     if (m_finished) return;
@@ -363,6 +393,14 @@ void ProgressPopup::tick(float dt) {
     // frame); the bar and the text still update every frame, and the game stays as responsive as it is at that frame rate.
     double budget = std::clamp(double(dt) * 500.0, 8.0, 40.0);
     bool fin = m_h.pump(budget);
+    if (m_saveBtn) {   // v0.4.8: the button lights up as soon as one window is measured
+        const bool can = m_h.canSavePoint && m_h.canSavePoint();
+        if (can != m_saveOn) {
+            m_saveOn = can;
+            m_saveBtn->setEnabled(can);
+            m_saveBtn->setNormalImage(skin::textButton("Save point", can ? skin::Look::Normal : skin::Look::Off));
+        }
+    }
     float p = std::clamp(m_h.progress ? m_h.progress() : 0.f, 0.f, 1.f);
     float fw = std::max(1.f, m_barW * p);
     if (m_fill) skin::fit(m_fill, skin::kProgress, {fw, m_barH});

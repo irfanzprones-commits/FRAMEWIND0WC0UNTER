@@ -30,8 +30,13 @@ void feedReplay(PlayLayer* pl, int tick);       // called from the processComman
 // why = nullptr: silent. `end` is only for the trace of the playback (v0.3.2): how the playback ended.
 void onTpsViolation(PlayLayer* pl);   // v0.3.7: see Jobs.cpp
 void stopReplay(char const* why, gdfwr::TraceEnd end = gdfwr::TraceEnd::Died);
+// v0.4.7: takes the ring display (ReplayHud) off the screen: the one State holds and any orphan with its id. Safe to call when there is none.
+inline constexpr char const* kReplayHudId = "gdfwr-replay-hud";
+void dropReplayHud();
 // v0.4.5: the game was resumed while a playback runs (Hooks.cpp resume): the held buttons are put back as the macro expects and the input queue is emptied.
 void replayResync(PlayLayer* pl);
+// v0.4.7: a playback starts at the first call whose tick is at most this (a restart from the middle of a run can show the old clock for a call or two).
+inline constexpr int kReplayStartSlack = 2;
 
 // ---- the real playback is recorded (State::trace) so that the analysis can be PROVEN against it (core/Original.hpp) ----
 // While Replay plays the macro in the level, every processCommands call of the real game is noted. The hook does:

@@ -99,6 +99,7 @@ class $modify(GdfwrBaseLayer, GJBaseGameLayer) {
 class $modify(GdfwrPlayLayer, PlayLayer) {
     void setupHasCompleted() {
         PlayLayer::setupHasCompleted();
+        G::dropReplayHud();   // v0.4.8: a level that is set up has no playback: no ring display of an earlier one may be in this scene
         if (m_uiLayer) m_uiLayer->addChild(gdfwr::ui::RecHud::create(), 100);
     }
 
@@ -111,6 +112,7 @@ class $modify(GdfwrPlayLayer, PlayLayer) {
             G::stopReplay(("Replay stopped at tick " + std::to_string(before) + ": the player died or the level was restarted. The macro does not pass here.").c_str(),
                           gdfwr::TraceEnd::Died);
         }
+        else G::dropReplayHud();   // v0.4.7: no playback is running, so no ring of an earlier one may be on screen in the new attempt (end screen "Replay", death, restart)
         if (S.session.unfinished()) S.session.noteFps(S.fpsAvg, S.fpsMin);
         PlayLayer::resetLevel();
         int after = G::tickOf(this);
@@ -147,6 +149,7 @@ class $modify(GdfwrPlayLayer, PlayLayer) {
         auto& S = G::State::get();
         if (S.sim.active) { S.sim.done = true; return; }  // verification: no end screen, nothing written to the save data
         if (S.replay.active) G::stopReplay("Replay finished.", gdfwr::TraceEnd::Completed);
+        else G::dropReplayHud();
         if (S.session.unfinished()) {
             S.session.complete(G::tickOf(this));
             PlayLayer::levelComplete();
@@ -204,6 +207,7 @@ class $modify(GdfwrPlayLayer, PlayLayer) {
         PlayLayer::resume();
         auto& S = G::State::get();
         if (S.replay.active && !S.sim.active) G::replayResync(this);   // v0.4.5: the pause released every button; the macro's hold is put back (see Jobs.cpp)
+        else if (!S.replay.active && !S.sim.active) G::dropReplayHud();   // v0.4.8: no playback is running: a ring display that is still on screen belongs to one that is over
         if (S.sim.active || !S.session.capturing()) return;
         S.session.onGameResume(G::tickOf(this), G::holdState(this, S.session.impliedHold()));  // pause fix (Part 1, 2.5)
         S.justReset = true;

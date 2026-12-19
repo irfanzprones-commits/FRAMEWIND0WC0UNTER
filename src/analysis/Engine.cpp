@@ -27,6 +27,7 @@ OptionsSnapshot snapshotOf(const EngineOptions& o) {
     s.windowModel = int(o.search.model);
     s.tapRule = o.tapRule;
     s.waveRule = o.waveRule && o.search.model == WindowModel::Linked;   // the rule moves a LINKED partner: with the strict model there is nothing to move
+    s.waveLocal = s.waveRule && o.waveLocal;                            // the half tick is only left over by the wave rule
     s.baselineReplays = std::max(2, o.baseline.replays);
     s.canaryEvery = o.canaryEvery;
     s.pruneDead = o.pruneDead;
@@ -126,6 +127,10 @@ bool Engine::planBaseline() {
         }
         if (inputs_.empty()) { finishRun(); return false; }
         opt_.search.physics = env_.reportsPhysics;
+        if (opt_.repeatsOnlyWithRandom && env_.randomTriggers == 0 && opt_.search.repeats != 0) {   // v0.4.7
+            opt_.search.repeats = 0;
+            store_.header.options.repeats = 0;
+        }
         builder_ = std::make_unique<BaselineBuilder>(inputs_, opt_.baseline, env_);
     }
     pending_.rq = builder_->nextRequest(nextId());
@@ -165,6 +170,7 @@ void Engine::prepareSearch() {
             const std::vector<int> modes = modesOfInputs(inputs_, baseline_->route);
             for (size_t i = 0; i < inputs_.size(); i++)
                 if (isWaveMode(modes[i])) opt_.search.waveInputs.push_back(inputs_[i].seq);
+            opt_.search.waveLocal = opt_.waveLocal;
         }
     }
     // The tap rule: which inputs are applied in a tap mode (the route of the baseline says so). A release among them is not measured; a press among them is measured alone.

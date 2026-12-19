@@ -38,6 +38,8 @@ private:
         int t = 0;
         size_t next = 0;
         int equalRun = 0, equalStart = -1;
+        int prefix = 0;                  // v0.4.7: ticks before this one run the baseline's inputs (TrialRequest::prefixSafeUntilTick); 0 = no hint
+        bool prefixDone = false;         // the route of the prefix has been taken over
         RouteSnapshot prev;
         gdfwr::fw::TrialReport rep;
     };

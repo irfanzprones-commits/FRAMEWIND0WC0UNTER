@@ -97,6 +97,7 @@ struct OptionsSnapshot {          // every setting that can change a result
     int windowModel = 0;          // 0 strict (one input moves, the rest stays), 1 linked (an input and the next input of the same player move together). Files of format 1 are strict.
     bool tapRule = false;         // the tap rule was asked for (see Search.hpp): in a tap mode only the press is measured, and it moves alone. Files of format 1 and 2 were made without it.
     bool waveRule = false;        // the wave rule was asked for (see Search.hpp): in the wave the partner click moves by what keeps the height. Files of format 1 to 3 were made without it.
+    bool waveLocal = false;       // the leftover half tick of the wave rule was judged until the next click (v0.4.8, Search.hpp). Files of format 1 to 4 were made without it.
     int baselineReplays = 2, canaryEvery = 40;
     bool pruneDead = true, requireRealPlayback = false;
     uint64_t maxTrials = 0;

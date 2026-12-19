@@ -32,6 +32,15 @@ struct EngineOptions {
     // wave moves its partner by what keeps the height of the wave, not by the same number of ticks. Needs a simulator that reports the mode; without one the rule is not
     // applied and the result says so. Off = the plain linked move, as in 0.4.5.
     bool waveRule = false;
+    // v0.4.8 (see THE LEFTOVER HALF TICK in Search.hpp; only with the wave rule applied). A click whose partner cannot keep the height exactly (an odd offset of a flat turn) is
+    // judged until the next click of the player instead of to the end of the level, so it reads what the click itself allows, not the tightest place far later in the level.
+    // Off = the wave rule of 0.4.6 and 0.4.7 (every pass a real run to the end).
+    bool waveLocal = false;
+    // v0.4.7. The REPEAT phase runs both samples of every edge once more to catch a game that answers the same trial differently. The baseline gate already replays the unchanged
+    // macro `baseline.replays` times and the canaries re-run it between inputs, so for a level WITHOUT random triggers a repeat of a trial only repeats what the engine does by
+    // construction. With this on, `search.repeats` is set to 0 when the level has no random trigger (the result's options say repeats = 0, so nobody reads it as checked).
+    // Off (the library default, and what every older result means) = `search.repeats` is used as given.
+    bool repeatsOnlyWithRandom = false;
 };
 OptionsSnapshot snapshotOf(const EngineOptions& o);
 

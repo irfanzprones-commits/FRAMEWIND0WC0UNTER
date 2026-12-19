@@ -15,10 +15,11 @@ namespace gdfwr::fw {
 // the tap rule, which is what the missing fields mean.
 // Format 4 (v0.4.6) adds the wave rule (header options) and, per sample, how far the partner click moved. Formats 1 to 3 are still read: they were measured without the
 // wave rule, so the partner always moved by the same offset as the click (which is what the missing field means).
-inline constexpr uint16_t kResultFormat = 4;
+// Format 5 (v0.4.8) adds the local half tick of the wave rule (header options; Search.hpp). Formats 1 to 4 are still read: they were measured without it.
+inline constexpr uint16_t kResultFormat = 5;
 
-// Writes the current format. `format` = 1, 2 or 3 writes the older layouts (used by the tests to make an old file; a layout that lacks a field can only hold a result
-// that does not use it: format 1 only a strict result, formats 1 and 2 only a result made without the tap rule, formats 1 to 3 only a result made without the wave rule).
+// Writes the current format. `format` = 1, 2, 3 or 4 writes the older layouts (used by the tests to make an old file; a layout that lacks a field can only hold a result
+// that does not use it: format 1 only a strict result, formats 1 and 2 only a result made without the tap rule, formats 1 to 3 only a result made without the wave rule, formats 1 to 4 only a result made without its local half tick).
 std::vector<uint8_t> serializeResult(const ResultStore& r, uint16_t format = kResultFormat);
 // false + `err` on any malformed input (truncated data, impossible counts, unknown enum values, windows that are not sorted pieces, ...).
 bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string& err);

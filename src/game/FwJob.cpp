@@ -25,10 +25,20 @@ FwSettings readFwSettings() {
     o.search.scanRange = clampInt(m->getSettingValue<int64_t>("fw-scan-range"), 4, 30);
     o.search.extendMax = std::max(o.search.scanRange, clampInt(m->getSettingValue<int64_t>("fw-extend-max"), 12, 120));
     o.search.screenHorizon = clampInt(m->getSettingValue<int64_t>("fw-screen-ticks"), 120, 2400);
+    o.search.rejoinTicks = clampInt(m->getSettingValue<int64_t>("fw-rejoin-ticks"), 8, 240);
+    // repeats: "auto" = once, but only in a level with random triggers (the engine decides after the level is known); "never" = none
+    {
+        auto const rp = m->getSettingValue<std::string>("fw-repeats");
+        o.search.repeats = rp == "never" ? 0 : 1;
+        o.repeatsOnlyWithRandom = rp == "auto";
+    }
+    s.minSliceMs = double(clampInt(m->getSettingValue<int64_t>("fw-min-slice-ms"), 4, 40));
+    s.hideWorld = m->getSettingValue<bool>("fw-hide-world");
     // which clicks move together (see analysis/Search.hpp): linked unless the user asked for the strict rule of 0.4.0
     o.search.model = m->getSettingValue<std::string>("fw-window-model") == "strict" ? gdfwr::fw::WindowModel::Strict : gdfwr::fw::WindowModel::Linked;
     o.tapRule = m->getSettingValue<bool>("fw-tap-rule");   // cube, ufo, ball, spider, swing: only presses are measured, each moving alone
     o.waveRule = m->getSettingValue<bool>("fw-wave-rule"); // wave: the partner click moves by what keeps the height of the wave (analysis/Search.hpp)
+    o.waveLocal = m->getSettingValue<bool>("fw-wave-local"); // wave: the half tick that no whole tick pays back is judged until the next click (analysis/Search.hpp)
     auto h = m->getSettingValue<std::string>("fw-horizon");
     o.search.horizon = h == "screen" ? gdfwr::fw::HorizonPolicy::Screen : h == "thorough" ? gdfwr::fw::HorizonPolicy::Thorough : gdfwr::fw::HorizonPolicy::ConfirmEdges;
     o.canaryEvery = clampInt(m->getSettingValue<int64_t>("fw-canary-every"), 0, 500);
@@ -44,6 +54,7 @@ FwSettings readFwSettings() {
 
 FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings) : m_pl(pl), m_file(std::move(file)), m_set(std::move(settings)) {
     m_lock = std::make_unique<GameLock>(pl);          // also closes the pause menu: a paused game does not run
+    if (m_set.hideWorld) hideWorld();
     m_sim = std::make_unique<RealEngineSimulator>(pl);
     m_actions = gdfwr::makeActions(gdfwr::finalRunEvents(m_file.macro));
     m_macroHash = gdfwr::computeMacroHash(m_file.macro);
@@ -82,11 +93,35 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
     h.levelHash = m_file.level.dataHash;
     h.macroHash = m_file.macro.macroHash;
     m_engine = std::make_unique<gdfwr::fw::Engine>(*m_sim, std::move(inputs), std::move(opt), std::move(h));
+    // v0.4.8 (save point): an earlier run of this macro that was stopped (Save point, Cancel, a budget) is where this one starts. The engine takes over the windows it finished
+    // when the measurement is the same (same inputs, same baseline, same options) and measures everything else again; a complete result is never continued, it is replaced.
+    if (m_file.fw && !m_file.fw->complete) {
+        for (auto const& r : m_file.fw->records)
+            if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast) m_resumedWindows++;
+        if (m_resumedWindows > 0) m_engine->resumeFrom(*m_file.fw);
+    }
 }
+
+// v0.4.7. The analysis is stepped by hand; drawing the level behind the progress window every frame only costs time. The objects layer is switched off while the job runs.
+// Visibility is not read by the physics step (the simulation never looks at it), and the layer is switched on again before the level is shown to the person.
+void FwAnalysisJob::hideWorld() {
+    if (m_hiddenLayer || !m_pl || !m_pl->m_objectLayer || !m_pl->m_objectLayer->isVisible()) return;   // already hidden, or hidden by someone else: not ours to undo
+    m_hiddenLayer = m_pl->m_objectLayer;
+    m_hiddenLayer->retain();
+    m_hiddenLayer->setVisible(false);
+}
+void FwAnalysisJob::showWorld() {
+    if (!m_hiddenLayer) return;
+    m_hiddenLayer->setVisible(true);
+    m_hiddenLayer->release();
+    m_hiddenLayer = nullptr;
+}
+FwAnalysisJob::~FwAnalysisJob() { showWorld(); }
 
 bool FwAnalysisJob::pump(double budgetMs) {
     if (m_finished) return true;
-    const double until = nowMs() + std::max(1.0, budgetMs);
+    // v0.4.7: at least `minSliceMs` of the frame, however little the caller offers (the old floor was 1 ms; the progress window asks for 8 to 40 ms)
+    const double until = nowMs() + std::max(m_set.minSliceMs, budgetMs);
     m_sim->setSliceDeadline(until);                   // a run that has used up this frame answers `pending` and goes on in the next one
     for (;;) {
         if (!m_engine->step()) { finalize(); return true; }
@@ -97,6 +132,19 @@ bool FwAnalysisJob::pump(double budgetMs) {
 void FwAnalysisJob::cancel() {
     m_cancelled = true;
     if (m_engine) m_engine->cancel();
+}
+
+void FwAnalysisJob::savePoint() {
+    m_savePoint = true;
+    this->cancel();
+}
+
+int FwAnalysisJob::windowsMeasured() const {
+    int n = 0;
+    if (m_engine)
+        for (auto const& r : m_engine->result().records)
+            if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast) n++;
+    return n;
 }
 
 float FwAnalysisJob::progress() const {
@@ -144,6 +192,7 @@ void FwAnalysisJob::runProbeStep() {
 
 void FwAnalysisJob::finalize() {
     m_finished = true;
+    showWorld();
     auto const& res = m_engine->result();
     m_code = res.abortCode;
     runProbeStep();
@@ -164,6 +213,11 @@ void FwAnalysisJob::finalize() {
         }
         m_stoppedEarly = true;
         m_message = res.abortMessage;
+        if (m_savePoint) {   // v0.4.8: said as what it is, not as a failure
+            const int total = int(m_engine->progress().total);
+            m_message = "Save point: " + std::to_string(measured) + " of " + std::to_string(total) + " clicks are measured; the rest is marked not measured. Press Analyze again to continue from here: " +
+                        "the finished windows are kept while the macro, the level and the settings stay the same.";
+        }
     }
     buildFile();
 }

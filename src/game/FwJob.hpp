@@ -18,6 +18,8 @@ struct FwSettings {
     gdfwr::fw::EngineOptions engine;
     bool realPlaybackRequired = true;   // setting "fw-proof": real-playback (default) or self-consistent
     bool tracePlayback = true;          // setting "trace-playback": the real playback is recorded at all
+    double minSliceMs = 14.0;           // v0.4.7, setting "fw-min-slice-ms": the analysis gets at least this much of every frame
+    bool hideWorld = true;              // v0.4.7, setting "fw-hide-world": the level is not drawn behind the progress window
     bool acceptTransient = true;        // v0.4.5, setting "fw-accept-transient": short settling differences between the silent replay and the real playback do not refuse the measurement
 };
 FwSettings readFwSettings();
@@ -25,9 +27,16 @@ FwSettings readFwSettings();
 class FwAnalysisJob {
 public:
     FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings);
+    ~FwAnalysisJob();
 
     bool pump(double budgetMs);   // runs for about budgetMs; true when finished (also when it failed or was cancelled)
     void cancel();
+    // v0.4.8 (save point): stops like cancel() and says so. The windows that are finished are kept and shown; the result is incomplete, and the next Analyze of the same macro
+    // continues from it (the engine takes over finished windows of an earlier run of the same measurement).
+    void savePoint();
+    bool savePointRequested() const { return m_savePoint; }
+    int windowsMeasured() const;                 // windows that are finished so far (exact or at least), live
+    int windowsResumed() const { return m_resumedWindows; }   // windows of an earlier, stopped run of this macro that this run starts from (an upper bound: the engine checks them)
     std::string statusText() const;
     float progress() const;
 
@@ -49,13 +58,15 @@ public:
 
     gdfwr::GdfwrFile takeFile() { return std::move(m_file); }   // valid when !nothingMeasured()
     gdfwr::GdfwrFile const& fileRef() const { return m_file; }
-    void releaseGame(bool resetLevel) { if (m_lock) m_lock->release(resetLevel); }
+    void releaseGame(bool resetLevel) { showWorld(); if (m_lock) m_lock->release(resetLevel); }
 
 private:
     void finalize();
     void buildFile();
     void explainRefusal(gdfwr::fw::BaselineFailure const& f);
     void runProbeStep();   // v0.4.4
+    void hideWorld();      // v0.4.7: stop drawing the level objects while the analysis runs (the simulation does not need them drawn)
+    void showWorld();      // ... and draw them again; safe to call any number of times
 
     PlayLayer* m_pl;
     gdfwr::GdfwrFile m_file;
@@ -66,12 +77,15 @@ private:
     uint64_t m_macroHash = 0;
     std::unique_ptr<gdfwr::fw::Engine> m_engine;
     bool m_finished = false, m_nothing = false, m_cancelled = false, m_stoppedEarly = false;
+    bool m_savePoint = false;     // v0.4.8
+    int m_resumedWindows = 0;     // v0.4.8
     std::string m_message, m_code;
     gdfwr::TraceReport m_report;
     bool m_haveReport = false;
     std::vector<std::string> m_proof;
     std::vector<gdfwr::fw::InputEvent> m_inputs;   // v0.4.4: a copy of the macro's inputs as the baseline replays them (the engine takes its own)
     ProbeResult m_probe;                           // v0.4.4
+    cocos2d::CCNode* m_hiddenLayer = nullptr;      // v0.4.7: the layer that was hidden (null = nothing hidden); kept alive with retain() while hidden
 };
 
 }  // namespace gdfwr::game

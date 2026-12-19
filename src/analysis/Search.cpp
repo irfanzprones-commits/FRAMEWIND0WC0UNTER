@@ -132,6 +132,12 @@ void InputSearch::setupLimits() {
 InputSearch::InputSearch(const BaselineRecord& base, const std::vector<InputEvent>& inputs, size_t index, SearchOptions opt)
     : base_(base), inputs_(inputs), index_(index), opt_(opt) {
     const InputEvent& e = inputs_[index_];
+    sameAsBaselineInputs_ = inputs_.size() == base_.inputs.size();
+    for (size_t i = 0; sameAsBaselineInputs_ && i < inputs_.size(); i++) {
+        const InputEvent& a = inputs_[i];
+        const InputEvent& b = base_.inputs[i];
+        sameAsBaselineInputs_ = a.tick == b.tick && a.player == b.player && a.edge == b.edge && a.seq == b.seq;
+    }
     tick_ = e.tick;
     isPress_ = e.edge == Edge::Press;
     // Tap rule: a press applied in a tap mode moves alone (its release follows only once the press would pass it). Linked model: the next input of the same player moves along.
@@ -149,7 +155,7 @@ InputSearch::InputSearch(const BaselineRecord& base, const std::vector<InputEven
         if (inWave(e.seq) && inWave(inputs_[partner_].seq)) waveRatio_ = wavePartnerRatio(base_, inputs_, index_, partner_);
         partnerHiTick_ = base_.endTick;
         for (size_t j = partner_ + 1; j < inputs_.size(); j++)
-            if (inputs_[j].player == e.player) { partnerHiTick_ = inputs_[j].tick - 1; break; }
+            if (inputs_[j].player == e.player) { partnerHiTick_ = inputs_[j].tick - 1; localHorizonTick_ = inputs_[j].tick; break; }
     }
     setupLimits();
     phase_ = (isPress_ && opt_.physics) ? Phase::Remove : Phase::Scan;
@@ -176,6 +182,16 @@ bool InputSearch::partnerFits(int tau, int partnerTau) const {
     const int gap = pt - tick_;
     if ((pt + partnerTau) - (tick_ + tau) < std::min(gap, 1)) return false;
     return pt + partnerTau <= partnerHiTick_;
+}
+
+// v0.4.8. The partner offset that keeps the height exactly is tau * waveRatio_; a whole number of ticks is at least `half a tick` away from it when that is not itself a whole
+// number. A query whose partner is within half a tick (both roundings of an odd offset at ratio 1/2, the nearer one of any other ratio) leaves a remainder that no whole tick
+// can pay back: with waveLocal on it is judged until the next input of the player, not to the end of the level (THE LEFTOVER HALF TICK in the header).
+bool InputSearch::residualLocal(const Query& q) const {
+    if (!opt_.waveLocal || localHorizonTick_ < 0 || q.remove || partner_ == kNoInput || tapPress_ || waveRatio_ == 1.0 || q.tau == 0) return false;
+    if (!moveWithPartner(q.tau)) return false;
+    const double off = std::fabs(double(shiftOf(q)) - double(q.tau) * waveRatio_);
+    return off > 1e-6 && off <= 0.5 + 1e-6;
 }
 
 std::vector<int> InputSearch::partnerChoices(int tau) const {
@@ -255,9 +271,25 @@ JudgeContext InputSearch::context(const Query& q) const {
     return cx;
 }
 
+// The first tick at which a trial's input list can differ from the baseline's: walk both lists (both in tick order) to the first position where they differ; before the
+// smaller of the two ticks there, both lists apply the same inputs. Capped at the end tick of the baseline (the end of the level is always looked for from there on).
+int InputSearch::prefixSafeTick(const std::vector<InputEvent>& list) const {
+    if (!sameAsBaselineInputs_ || base_.route.empty()) return 0;
+    const std::vector<InputEvent>& b = inputs_;
+    size_t i = 0;
+    while (i < b.size() && i < list.size() && b[i].tick == list[i].tick && b[i].player == list[i].player && b[i].edge == list[i].edge && b[i].seq == list[i].seq) i++;
+    long long first = INT_MAX;
+    if (i < b.size()) first = std::min<long long>(first, b[i].tick);
+    if (i < list.size()) first = std::min<long long>(first, list[i].tick);
+    if (base_.endTick > 0) first = std::min<long long>(first, base_.endTick);
+    return int(std::max<long long>(0, std::min<long long>(first, INT_MAX)));
+}
+
 void InputSearch::fillRequest(TrialRequest& rq, const Query& q, const std::vector<InputEvent>& list) const {
     rq.inputs = &list;
     rq.startTick = 0;
+    rq.prefixSafeUntilTick = prefixSafeTick(list);
+    rq.prefixRoute = rq.prefixSafeUntilTick > 0 ? &base_.route : nullptr;
     rq.hardLimitTick = opt_.hardLimitTick;
     rq.wantTrace = false;
     rq.physFrom = rq.physTo = -1;
@@ -276,7 +308,15 @@ void InputSearch::fillRequest(TrialRequest& rq, const Query& q, const std::vecto
     }
     const int last = lastChanged(q);
     if (isPress_ && opt_.physics) rq.physFrom = rq.physTo = tick_ + q.tau + 1;
-    if (q.confirm) {
+    if (residualLocal(q)) {
+        // The run is the decision: follow it through its own click, the partner and the stretch up to the next click of the player, and no further (no early stop, no rejoin:
+        // the state is never the baseline's again). It stays at least one tick past the last moved input and past the tick at which the press's physics is compared.
+        rq.toCompletion = false;
+        const long long h = std::max<long long>((long long)localHorizonTick_, std::max<long long>((long long)last + 1, (long long)rq.physTo + 1));
+        rq.horizonTick = int(std::min<long long>(h, opt_.hardLimitTick));
+        rq.rejoinAfterTick = -1;
+        rq.baselineHashes = nullptr;
+    } else if (q.confirm) {
         rq.toCompletion = true;
         rq.horizonTick = INT_MAX;
         rq.rejoinAfterTick = -1;
@@ -403,6 +443,8 @@ void InputSearch::feed(const Query& q, const Outcome& o) {
         return;
     }
     recordScreen(q, o);
+    // v0.4.8: a local run IS the decision (it was made with the horizon it will be judged by), so a pass needs no confirming run to the end of the level
+    if (residualLocal(q) && o.pass()) { localTaus_.insert(q.tau); confirm_[q.tau] = o; confirmed_.insert(q.tau); }
     // the wave rule: the same offset again with the partner's next move, until one passes or none can differ
     if (const auto again = nextVariant(q, o)) { pending_ = *again; return; }
     if (phase_ == Phase::Extend) advanceExtension(q.tau, o);
@@ -531,6 +573,12 @@ WindowRecord InputSearch::record(const char* cutOffReason) const {
     w.resolution = 1;
     w.toCompletion = opt_.horizon != HorizonPolicy::Screen;
     w.screenHorizon = opt_.screenHorizon;
+    // v0.4.8: an edge of the window that was decided by a local run was not confirmed to the end of the level; the horizon it was followed to is the next click of the player
+    for (const auto& p : pass_.pieces())
+        if (localTaus_.count(p.lo) || localTaus_.count(p.hi)) {
+            w.toCompletion = false;
+            w.screenHorizon = std::max(0, localHorizonTick_ - inputs_[partner_].tick);
+        }
     for (const auto& [t, s] : samples_) w.samples.push_back(s);
     int lo = 0, hi = 0;
     for (const auto& [t, s] : samples_) { lo = std::min(lo, t); hi = std::max(hi, t); (void)s; }
@@ -541,6 +589,15 @@ WindowRecord InputSearch::record(const char* cutOffReason) const {
         char b[160];
         std::snprintf(b, sizeof b, "wave rule: this turn is %.3g of the size of the next one, so the next click was moved by %.3g x the offset (both roundings, then the equal move)", waveRatio_, waveRatio_);
         w.note = w.note.empty() ? std::string(b) : w.note + "; " + b;
+    }
+    if (!localTaus_.empty()) {
+        std::string ts;
+        for (int t : localTaus_) if (pass_.contains(t)) ts += (ts.empty() ? "" : ", ") + std::string(t > 0 ? "+" : "") + std::to_string(t);
+        if (!ts.empty()) {
+            const std::string why = "wave rule: the offsets " + ts + " leave half a tick of height that no whole tick can pay back, so they were judged until the next click of the player (tick " +
+                                    std::to_string(localHorizonTick_) + "), not to the end of the level";
+            w.note = w.note.empty() ? why : w.note + "; " + why;
+        }
     }
     if (bufferedOrigin_ > 0) {
         const std::string why = "the press waits " + std::to_string(bufferedOrigin_) + " ticks in the buffer (it acts at tick " + std::to_string(tick_ + bufferedOrigin_) +

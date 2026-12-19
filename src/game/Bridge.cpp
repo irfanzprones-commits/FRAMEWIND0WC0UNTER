@@ -79,6 +79,10 @@ int tickOf(GJBaseGameLayer* l) {
 // [BINDING] PlayerObject::m_holdingButtons[Jump]
 bool holding(PlayerObject* p) { return heldIn(p, kJump); }
 
+// v0.4.8 [BINDING] PlayerObject::m_isShip, m_isDart (the wave). In these modes the player is steered by the button being DOWN, so the state that a pause released is more than a
+// flag: the mode keeps its own idea of "holding". The tap modes (cube, ball, ufo, robot, spider, swing) act on the press itself and are not touched.
+bool holdMode(PlayerObject* p) { return p && (p->m_isShip || p->m_isDart); }
+
 // [BINDING] GJBaseGameLayer::m_levelSettings->m_twoPlayerMode
 bool isTwoPlayer(GJBaseGameLayer* l) { return l && l->m_levelSettings && l->m_levelSettings->m_twoPlayerMode; }
 

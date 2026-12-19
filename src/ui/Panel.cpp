@@ -215,6 +215,18 @@ void showRefusal(std::shared_ptr<Flow> f) {
     ChoicePopup::create("Nothing was measured", rows, "Close", "OK", [](bool) {})->show();
 }
 
+// v0.4.8: a save point is a stopped analysis that the person asked to keep. The result is in the open file already; a file that is on disk is written now, so the save point
+// survives leaving the level or the game. A file without a name is kept in memory (it stays marked unsaved) and the message says how to write it.
+void keepSavePoint(std::string const& message) {
+    if (!S().file) return;
+    if (S().path.empty()) return G::notify(message + " It is kept in the open file: use Save to write it to disk.", false);
+    auto r = gdfwr::saveAtomic(S().path, *S().file);
+    if (!r.ok) return G::notify(message + " It could not be written to disk (" + r.errorText + "): use Save.", false);
+    S().dirty = false;
+    refreshPanel();
+    G::notify(message + " Saved: " + S().path.filename().string(), false);
+}
+
 void onAnalyzeDone(std::shared_ptr<Flow> f) {
     auto& job = *f->job;
     if (job.nothingMeasured()) {
@@ -225,14 +237,16 @@ void onAnalyzeDone(std::shared_ptr<Flow> f) {
         }
         return showRefusal(f);
     }
-    bool early = job.stoppedEarly(), wasCancelled = job.cancelled();
+    bool early = job.stoppedEarly(), wasCancelled = job.cancelled(), savePoint = job.savePointRequested();
     std::string why = job.message();
     std::vector<std::string> extra = job.proofLines();
+    if (savePoint && early) extra.insert(extra.begin(), why);   // v0.4.8: the result screen says what this is, first
     S().file = job.takeFile();
     S().dirty = true;
     endFlow(f);
     refreshPanel();
     if (S().file->analysis) ResultPopup::create(*S().file, extra)->show();
+    if (savePoint && early) return keepSavePoint(why);          // v0.4.8: kept, shown and (with a file on disk) saved; not an error
     if (early) G::alertBox(wasCancelled ? "Analysis cancelled" : "Analysis stopped", why);
 }
 
@@ -243,7 +257,11 @@ void startAnalyze(std::shared_ptr<Flow> f) {
     h.status = [f]() { return f->job->statusText(); };
     h.progress = [f]() { return f->job->progress(); };
     h.cancel = [f]() { f->job->cancel(); };
+    h.savePoint = [f]() { f->job->savePoint(); };                      // v0.4.8: stop, keep what is measured, show it; Analyze continues from there
+    h.canSavePoint = [f]() { return f->job->windowsMeasured() > 0; };
     h.done = [f]() { onAnalyzeDone(f); };
+    if (f->job->windowsResumed() > 0)                                  // v0.4.8: the open file has a stopped analysis of this macro: this run starts from it
+        G::notify("Continuing from the save point: " + std::to_string(f->job->windowsResumed()) + " finished window(s) are kept if the macro and the settings are unchanged.", false);
     ProgressPopup::create("Analyze: measuring the windows with the game", std::move(h))->show();
 }
 

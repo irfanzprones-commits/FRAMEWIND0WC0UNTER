@@ -146,11 +146,20 @@ std::string describeProbeKnobs(SilentCfg const& c, SilentCfg const* base);   // 
 
 struct ReplayState {
     bool active = false;
+    bool started = false;             // v0.4.7: the first processCommands call after the restart has been seen with a tick near 0 (until then nothing of the macro is fed, see replayPre)
+    int staleSkipped = 0;             // v0.4.7: calls that were skipped because the level clock still showed the tick of the run before the restart
+    int staleFirstTick = -1;
     bool feeding = false;             // v0.3.7: feedReplay is applying one of the macro's own inputs right now (any other button change during a playback is not the macro's)
     std::vector<gdfwr::Event> events;  // final run, in execution order
     size_t next = 0;
     int traceIdx = -1;                 // v0.3.2: index in State::trace.calls of the processCommands call that is running now (-1 = none)
     int late = 0, lateFirstTick = -1, lateMax = 0;   // v0.4.5 (diagnostics): inputs of the macro that were applied LATER than their tick, the first such tick, the largest delay in ticks
+    // v0.4.8: pause and resume during a playback (replayResync in Jobs.cpp).
+    int resumes = 0, firstResumeTick = -1;           // how often the game was resumed during this playback, and at which tick the first time
+    std::array<bool, 2> repush{false, false};        // this player's hold is pressed again through the game's own button path in the first tick after a resume (wave, ship)
+    int repushed = 0;                                // how many holds were pressed again
+    int lastFedTick = -1;                            // the tick of the previous processCommands call of this playback (to see a call that skipped ticks)
+    int gaps = 0, gapMax = 0, gapFirstTick = -1;     // calls whose tick was more than one above the one before: ticks at which no input could be fed (diagnostics)
     gdfwr::ReplayPlan plan;
     std::array<int, gdfwr::kReplayBucketCount> counters{};
     geode::Ref<cocos2d::CCNode> hud;  // ui::ReplayHud

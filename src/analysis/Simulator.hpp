@@ -41,6 +41,12 @@ struct TrialRequest {
     uint64_t id = 0;                                   // the same id on every call that continues a run that answered `pending`
     const std::vector<InputEvent>* inputs = nullptr;   // the COMPLETE input list of this trial, in application order
     int startTick = 0;                                 // tier L0 always starts at tick 0; reserved for snapshot tiers
+    // v0.4.7, the unchanged prefix. Every tick BEFORE `prefixSafeUntilTick` gets exactly the inputs of the baseline, so the run is the baseline's up to there (the game is
+    // deterministic and the baseline was proven to repeat itself). The simulator may then skip the checks that can only have the baseline's answer (the level end, the route
+    // snapshot) for those ticks, and take the route events of the prefix from `prefixRoute` (the baseline's route). It still steps every tick: this is NOT a snapshot tier.
+    // 0 / nullptr = no hint (every check is made on every tick, as before). Hints are only given for a request whose inputs differ from the baseline's from that tick on.
+    int prefixSafeUntilTick = 0;
+    const Route* prefixRoute = nullptr;
     int horizonTick = INT_MAX;                         // last tick to simulate (inclusive), unless toCompletion
     bool toCompletion = false;                         // run until the game reports the end of the level or the player dies; horizon and rejoin are ignored
     int hardLimitTick = INT_MAX;                       // never simulate past this tick; a toCompletion run that gets there is Invalid

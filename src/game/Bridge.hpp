@@ -8,6 +8,7 @@ namespace gdfwr::game {
 
 int tickOf(GJBaseGameLayer* l);                 // [BINDING] m_gameState.m_levelTime
 bool holding(PlayerObject* p);                  // [BINDING] m_holdingButtons
+bool holdMode(PlayerObject* p);                 // v0.4.8 [BINDING] m_isShip / m_isDart: a mode in which the button is a HOLD (what a pause released must be pressed again)
 bool isTwoPlayer(GJBaseGameLayer* l);           // [BINDING] m_levelSettings->m_twoPlayerMode
 Hold holdState(GJBaseGameLayer* l, Hold implied);
 std::string unsupportedReason(PlayLayer* pl);   // empty = this level can be recorded (Part 1, 2.1)

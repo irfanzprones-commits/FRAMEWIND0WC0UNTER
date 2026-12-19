@@ -62,11 +62,21 @@ void GameLock::release(bool resetLevel) {
 }
 // ---------------------------------------------------------------------------------------------------
 // Replay (Part 9)
+namespace {
+// v0.4.8: every ring display made by startReplay that may still be on screen. State::replay.hud only knows the newest one; a display that a restart, a second Replay or a
+// level that was left had replaced stayed in the scene and went on drawing its rings (the report: "the ring still shows up after I force the replay").
+std::vector<geode::Ref<cocos2d::CCNode>> s_huds;
+}  // namespace
+
 bool startReplay(PlayLayer* pl, std::string& err) {
     auto& S = State::get();
     if (!S.file) { err = "No recording is open."; return false; }
     auto plan = gdfwr::buildReplayPlan(*S.file);
     if (!plan.ok) { err = plan.reason; return false; }
+    // v0.4.7: a playback that is still tracked, and any ring display left over from an earlier one, end HERE. `S.replay = ReplayState{}` below drops the Ref to the old
+    // HUD, but the HUD is still a child of the UI layer and keeps drawing its rings in the new attempt (the "ring showing after Replay" report).
+    if (S.replay.active) stopReplay(nullptr, gdfwr::TraceEnd::Left);
+    dropReplayHud();
     S.replay = ReplayState{};
     S.replay.plan = std::move(plan);
     S.replay.events = gdfwr::finalRunEvents(S.file->macro);
@@ -74,6 +84,7 @@ bool startReplay(PlayLayer* pl, std::string& err) {
     if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
     pl->removeAllCheckpoints();
     pl->resetLevelFromStart();
+    dropReplayHud();         // v0.4.8: whatever the restart left or the old playback still had on screen goes now (the reset hook only sees a playback that is active)
     S.replay.active = true;  // set AFTER the reset: the reset hook stops a running replay
     // v0.4.5: nothing is held when the macro starts, and nothing that the user did before this moment is waiting in the game's input queue (a finger that was down when
     // Replay was pressed is not part of the macro). From here on the handleButton hook drops every button change that does not come from the macro.
@@ -90,14 +101,39 @@ bool startReplay(PlayLayer* pl, std::string& err) {
         S.trace = gdfwr::RealTrace{};
     probeRealArm();          // v0.4.4: the recorder of the collision machinery (setting "probe-enabled"); it only reads the game
     auto* hud = ui::ReplayHud::create(S.file->level.endTick);
+    hud->setID(std::string(kReplayHudId));
     pl->m_uiLayer->addChild(hud, 99);
     S.replay.hud = hud;
+    s_huds.push_back(hud);   // v0.4.8: every display ever made is known here, so dropReplayHud can end all of them, not only the one State points at
     return true;
 }
 
 void feedReplay(PlayLayer* pl, int tick) {
     auto& S = State::get();
     auto& R = S.replay;
+    // v0.4.8 (diagnostics): a call whose tick is more than one above the call before skipped ticks; whatever was due in them is fed now, late. A pause that moved the level
+    // clock would show up here, and in the summary that stopReplay writes.
+    if (R.lastFedTick >= 0 && tick > R.lastFedTick + 1) {
+        R.gaps++;
+        R.gapMax = std::max(R.gapMax, tick - R.lastFedTick - 1);
+        if (R.gapFirstTick < 0) R.gapFirstTick = tick;
+    }
+    R.lastFedTick = tick;
+    // v0.4.8: a hold that the game released at a pause is pressed again HERE, in the first call after the resume, through the game's own button path (the same one the macro's
+    // presses take), so the mode gets the press it would have got without the pause. Only the wave and the ship (G::holdMode): in every other mode a press is an action.
+    for (int p = 0; p < 2; p++) {
+        if (!R.repush[size_t(p)]) continue;
+        R.repush[size_t(p)] = false;
+        PlayerObject* po = p == 0 ? pl->m_player1 : pl->m_player2;
+        if (!holdMode(po)) continue;
+        R.feeding = true;
+        {
+            OwnButton own;
+            pl->handleButton(true, gdfwr::kJump, p == 0);
+        }
+        R.feeding = false;
+        R.repushed++;
+    }
     size_t firstFed = R.next;
     while (R.next < R.events.size() && R.events[R.next].editedTick <= tick) {
         auto const& e = R.events[R.next];
@@ -142,10 +178,35 @@ void onTpsViolation(PlayLayer* pl) {
              "game speed for this level, then start again.");
 }
 
+// v0.4.7: removes the ring display of a playback: the one State knows and any other node with its id in the UI layer (an orphan of an earlier playback).
+// v0.4.8: ALL displays that startReplay ever made and every node with the display's id under the play layer, its UI layer or the running scene (the bounded loops cannot
+// spin on a node that will not leave). The rings are children of the display and go with it.
+void dropReplayHud() {
+    auto& R = State::get().replay;
+    auto end = [](cocos2d::CCNode* n) {
+        if (n) n->removeFromParent();   // the rings are its children: they go with it
+    };
+    if (R.hud) end(R.hud.data());
+    R.hud = nullptr;
+    for (auto& n : s_huds) end(n.data());
+    s_huds.clear();
+    std::string const id(kReplayHudId);
+    auto sweep = [&](cocos2d::CCNode* parent) {
+        if (!parent) return;
+        for (int guard = 0; guard < 16; guard++) {
+            auto* n = parent->getChildByID(id.c_str());
+            if (!n) break;
+            end(n);
+        }
+    };
+    if (auto* pl = PlayLayer::get()) { sweep(pl->m_uiLayer); sweep(pl); }
+    sweep(CCDirector::get()->getRunningScene());
+}
+
 void stopReplay(char const* why, gdfwr::TraceEnd end) {
     auto& S = State::get();
     auto& R = S.replay;
-    if (!R.active) return;
+    if (!R.active) { dropReplayHud(); return; }   // v0.4.7: no playback, so no rings either
     R.active = false;
     R.traceIdx = -1;
     probeRealDisarm();
@@ -153,9 +214,11 @@ void stopReplay(char const* why, gdfwr::TraceEnd end) {
         S.trace.finish(end);
         logTraceLines(gdfwr::describeRealTrace(S.trace));
     }
-    if (R.hud) R.hud->removeFromParent();
-    R.hud = nullptr;
+    dropReplayHud();
     std::string msg = why ? why : "";
+    if (R.resumes > 0 || R.gaps > 0 || R.repushed > 0)   // v0.4.8: the facts a report about a pause during a playback needs
+        log::info("GDFWR: during this playback the game was resumed {} time(s) (first at tick {}); {} hold(s) were pressed again after a resume; {} call(s) skipped ticks (largest gap {} tick(s), first at tick {})",
+                  R.resumes, R.firstResumeTick, R.repushed, R.gaps, R.gapMax, R.gapFirstTick);
     if (R.late > 0)
         log::warn("GDFWR: {} input(s) of the macro were applied LATER than their tick during this playback (largest delay {} tick(s), first noticed at tick {})", R.late, R.lateMax, R.lateFirstTick);
     if (S.blockedButtons > 0) {
@@ -176,10 +239,20 @@ void replayResync(PlayLayer* pl) {
     Hold want{0, 0};
     for (size_t i = 0; i < R.next && i < R.events.size(); i++) want[R.events[i].player == 0 ? 0 : 1] = R.events[i].type == gdfwr::EventType::Press ? 1 : 0;
     const Hold before = holdState(pl, Hold{0, 0});
-    syncHold(pl, want);
+    // v0.4.8: in the wave and the ship the player is steered by the button being down, and what the pause released is more than a flag. The flag stays off here and the hold is
+    // pressed again in the first call after the resume (feedReplay), through the game's own button path; in every other mode the flag is put back as before (no press).
+    Hold put = want;
+    R.repush = {false, false};
+    for (int p = 0; p < 2; p++) {
+        PlayerObject* po = p == 0 ? pl->m_player1 : pl->m_player2;
+        if (want[size_t(p)] != 0 && (p == 0 || isTwoPlayer(pl)) && holdMode(po)) { put[size_t(p)] = 0; R.repush[size_t(p)] = true; }
+    }
+    syncHold(pl, put);
     clearQueuedButtons(pl);
-    log::info("GDFWR: the game was resumed during a playback at tick {}: held buttons put back as the macro expects (player 1: {} -> {}, player 2: {} -> {})", tickOf(pl),
-              int(before[0]), int(want[0]), int(before[1]), int(want[1]));
+    R.resumes++;
+    if (R.firstResumeTick < 0) R.firstResumeTick = tickOf(pl);
+    log::info("GDFWR: the game was resumed during a playback at tick {} (resume {}): held buttons put back as the macro expects (player 1: {} -> {}{}, player 2: {} -> {}{})", tickOf(pl), R.resumes,
+              int(before[0]), int(want[0]), R.repush[0] ? ", pressed again in the next tick" : "", int(before[1]), int(want[1]), R.repush[1] ? ", pressed again in the next tick" : "");
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -197,6 +270,19 @@ int replayBegin(PlayLayer* pl, int tick, float dt, bool isHalfTick, bool isLastT
 }
 
 int replayPre(PlayLayer* pl, int tick, float dt, bool isHalfTick, bool isLastTick) {
+    // v0.4.7: Replay pressed in the middle of a run (45 %, 95 % of the level): the first call of the game after the restart can still carry the level clock of that run.
+    // feedReplay then took every input of the macro up to that tick in one go, and every ring of that part of the macro appeared at once (the report: "the rings of 0-45 %
+    // show"). The macro starts when the clock is back near 0; until then this call is not part of the playback (nothing is fed, no ring, no trace entry).
+    auto& R = State::get().replay;
+    if (!R.started) {
+        if (tick > kReplayStartSlack) {
+            if (R.staleSkipped++ == 0) R.staleFirstTick = tick;
+            return -1;
+        }
+        R.started = true;
+        if (R.staleSkipped > 0)
+            log::info("GDFWR: {} call(s) after the restart still carried the level clock of the run before it (first at tick {}) and were not part of the playback", R.staleSkipped, R.staleFirstTick);
+    }
     probeRealTick(pl, tick, isHalfTick, isLastTick);               // 0. (v0.4.4, reads only) the collision machinery at the START of the tick, before anything of it is applied
     int idx = replayBegin(pl, tick, dt, isHalfTick, isLastTick);   // 1. the state at the START of the tick, before anything of this tick is applied
     feedReplay(pl, tick);                                          // 2. the inputs of this tick (unchanged since v0.3.1)

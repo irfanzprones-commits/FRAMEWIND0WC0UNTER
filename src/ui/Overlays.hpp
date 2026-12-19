@@ -33,7 +33,8 @@ public:
     static ReplayHud* create(int levelTicks);
     bool init(int levelTicks);
     void onAction(PlayLayer* pl, gdfwr::ReplayRing const& ring, cocos2d::CCPoint where);
-    void clear();
+    void clear();                // every ring that is on screen goes
+    void resetAll();             // v0.4.8: the rings, the counters and the precision readout go back to the start of a playback
     void update(float dt) override;
 private:
     // Rings are children of this HUD, but remember their position in the level so they can follow scrolling.
@@ -64,6 +65,7 @@ private:
     cocos2d::CCLabelBMFont* m_precision = nullptr;
     int m_levelTicks = 0;
     PlayLayer* m_pl = nullptr;
+    double m_clock = -1.0;   // v0.4.8: the level clock at the last frame; when it goes BACK the level was restarted and this display belongs to the run before
 };
 
 // Progress and analysis overlay (Part 5, steps 1 and 4-5). Drives a job by calling pump() every frame.
@@ -75,14 +77,19 @@ public:
         std::function<float()> progress;       // 0..1
         std::function<void()> cancel;          // the user pressed Cancel
         std::function<void()> done;            // finished OR cancelled (called once)
+        std::function<void()> savePoint;       // v0.4.8: the user pressed Save point: stop now, keep what is measured and show it (the job decides how). No function = no button.
+        std::function<bool()> canSavePoint;    // v0.4.8: true once there is something to keep; the button is grey until then
     };
     static ProgressPopup* create(std::string const& title, Hooks h);
 protected:
     bool init(std::string const& title, Hooks h);
     void tick(float dt);
     void onClose(cocos2d::CCObject*) override;
+    void onSavePoint(cocos2d::CCObject*);
 private:
     void finish();
+    CCMenuItemSpriteExtra* m_saveBtn = nullptr;   // v0.4.8
+    bool m_saveOn = false;
     CursorLease m_cursor;   // v0.3.6: the pause menu is closed while this runs, so the game has hidden the cursor
     Hooks m_h;
     cocos2d::CCLabelBMFont* m_info = nullptr;

@@ -166,6 +166,11 @@ std::vector<std::string> explainLines(const fw::ResultStore* r) {
                       "height only half as much as a turn between two slopes. The partner of such a press is therefore moved by half the offset (both roundings are tried, then the "
                       "equal move), which keeps the wave on its recorded path; the window is what the click itself allows, whichever tick the macro was recorded at. Clicks between "
                       "two slopes move together by the same number of ticks, as above. The setting 'Wave: keep the height when a click moves' turns this off.");
+    if (r->header.options.waveRule && r->header.options.waveLocal)
+        out.push_back("WAVE, LEFTOVER HALF TICK: an odd offset of such a press cannot keep the height with whole ticks (the partner would have to move half a tick), which leaves the wave one slope "
+                      "off for the rest of the level. Such an offset is judged until the NEXT click of the same player has acted (marked 'local' in the exports and listed in the note of the window), "
+                      "not to the end of the level, so the window is what the click itself allows and does not shrink to the tightest place far later in the level. Every other offset is a run to "
+                      "the end. The setting 'Wave: judge the leftover half tick until the next click' turns this off.");
     if (r->header.options.tapRule && !r->tapSeqs.empty())   // asked for and applied to at least one input (a game that cannot report the mode applies it to none)
         out.push_back("TAP RULE: in the cube, UFO, ball, spider and swing modes a click answers one press with one action and the release does nothing, so only the PRESS is measured, "
                       "with the press moving alone (every other click stays where it was recorded), and the release gets no window, no ring and no count. A press cannot pass its own "

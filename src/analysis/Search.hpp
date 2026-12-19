@@ -40,6 +40,17 @@
 // an offset passes when ANY of them passes, so the window can only grow. A pass is still a real run to the end of the level: the rule only chooses which runs to make.
 // Turns of equal size (every click between two slopes) have ratio 1 and are measured exactly as before.
 //
+// THE LEFTOVER HALF TICK (v0.4.8; SearchOptions::waveLocal, EngineOptions::waveLocal; with the wave rule). The ratio of a flat turn to a slope turn is one half, so for an ODD
+// offset no whole number of ticks keeps the height: both roundings leave the wave exactly one slope too high or too low, and no later click made of whole ticks can pay that
+// back either (every later turn is two slopes, so the error stays an odd number of slopes). Until 0.4.7 such a run still had to reach the end of the level, so the click read
+// as narrow as the TIGHTEST place far later in the level: the same first press read 3 in a level cut after its release and 1 in the full level (it died at tick 101, at the third
+// click, which has about one slope of room). That is the contamination the linked model was made to remove. With waveLocal on, a run whose partner offset is within HALF a tick
+// of the partner offset that keeps the height exactly is judged until the NEXT input of the same player has acted (the click that follows the pair): it has to survive its own
+// click, the stretch to the partner, and the stretch up to the next click; what happens from that click on is that click's window, measured at its own place. Such a pass has
+// PassProof::Local and no confirming run (the run IS the decision); the window says which offsets were judged this way (WindowRecord::note) and does not claim that its edges
+// were confirmed to the end of the level when one of them is such an offset. Offsets that keep the height exactly, the equal move (when it is further than half a tick
+// off) and every click of equal turns are unchanged: they are real runs to the end. A click with no next input of its player is judged to the end of the level, as before.
+//
 // THE TAP RULE (SearchOptions::tapPresses; the Engine fills it from the route when EngineOptions::tapRule is on): a press that is applied in a TAP mode (cube, ufo, ball,
 // spider, swing: isTapMode) is measured by moving THAT PRESS ALONE, whichever model is set. In a tap mode the release does not take part in what a click needs (it does
 // nothing), so nothing is gained by moving it along, and in the linked model it would even tie the click to the NEXT press, whose tightness would then read as the window
@@ -76,6 +87,7 @@ struct SearchOptions {
     std::vector<uint32_t> noPartner;   // inputs (by seq) that never move along with another input: the synthetic last release of a macro that ends while holding
     std::vector<uint32_t> tapPresses;  // presses (by seq) that are applied in a tap mode: each is measured alone, its release only moves along once the press would pass it
     std::vector<uint32_t> waveInputs;  // inputs (by seq) that are applied in the wave: a pair of them is moved by the wave rule (see above). Empty = the rule is off.
+    bool waveLocal = false;            // v0.4.8: with the wave rule, an offset that leaves only half a tick of height unpaid is judged until the next click of the player (see THE LEFTOVER HALF TICK)
 };
 
 // Query::partnerTau when the partner moves by the same offset as the click (the linked model of 0.4.1; every query that the wave rule does not touch).
@@ -169,18 +181,23 @@ private:
     std::optional<Query> nextVariant(const Query& q, const Outcome& o) const;   // the same offset with the next partner move, when the run failed and the next one can differ
     Query chosenQuery(int tau, bool confirm, bool repeat) const;                // a confirm / repeat run of an offset: the partner's move of the run that decided it
     bool partnerFits(int tau, int partnerTau) const;
+    // v0.4.8 (waveLocal): does this query leave only the half tick that whole ticks cannot pay back, and is there a next input of the player to judge it until?
+    bool residualLocal(const Query& q) const;
     void advanceExtension(int tau, const Outcome& o);
     std::optional<int> nextConfirm() const;
     void buildRepeatQueue();
     void rawWindow(WindowRecord& w) const;
+    int prefixSafeTick(const std::vector<InputEvent>& list) const;   // the first tick at which `list` can differ from the baseline's inputs (0 = unknown / not the baseline's list)
 
     const BaselineRecord& base_;
     const std::vector<InputEvent>& inputs_;
     size_t index_;
     SearchOptions opt_;
+    bool sameAsBaselineInputs_ = false;           // inputs_ is exactly the list the baseline replayed (only then may a trial be told its prefix is the baseline's)
     size_t partner_ = kNoInput;                   // linked model: the input that moves along (see linkedPartner()); a tap press: its release
     double waveRatio_ = 1.0;                      // the wave rule: partner offset per tick of this input's offset (1 = the plain linked move)
     int partnerHiTick_ = INT_MAX;                 // the last tick the partner may be moved to (before the next input of the same player; the level end when there is none)
+    int localHorizonTick_ = -1;                   // v0.4.8: the tick of the next input of the same player after the partner (the end of what a local run follows); -1 = there is none
     std::map<int, int> chosen_;                   // offset -> Query::partnerTau of the run that decided its sample
     bool tapPress_ = false;                       // the press is applied in a tap mode (SearchOptions::tapPresses)
     int holdTicks_ = 0;                           // tap press: ticks between the press and its release; from this offset on the release moves along
@@ -206,6 +223,7 @@ private:
     std::map<int, std::string> killers_;          // offset -> what killed the player there (only when the simulator says; it ends up in the note of the window)
     std::set<int> confirmed_;
     std::set<int> demoted_;                       // passed screening, failed the run to the end
+    std::set<int> localTaus_;                     // v0.4.8: offsets whose deciding run was a local one (residualLocal): a pass among them is proven only until the next click
     uint32_t trials_ = 0, screenFalsePasses_ = 0;
     bool unstable_ = false, unknown_ = false;
     std::string unknownWhy_;

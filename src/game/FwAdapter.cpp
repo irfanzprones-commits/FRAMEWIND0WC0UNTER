@@ -127,6 +127,9 @@ void RealEngineSimulator::noteRoute(int tick, RouteSnapshot const& cur) {
 
 gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const& rq) {
     auto& S = State::get();
+    // A run that ended inside its unchanged prefix (it should not: the baseline lived through it) still reports the route of the ticks it did run.
+    if (m_a.prefix > 0 && !m_a.prefixDone && rq.prefixRoute)
+        for (auto const& ev : *rq.prefixRoute) if (ev.tick >= 0 && ev.tick < m_a.prefix && ev.tick <= m_a.rep.endTick) m_a.rep.route.push_back(ev);
     gdfwr::fw::TrialReport r = std::move(m_a.rep);
     m_a = Active{};
     // a run that kept a full trace (a baseline replay or a canary) is the one the comparison with the real playback is about
@@ -156,6 +159,8 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
             return bad;
         }
         startRun(rq);
+        // v0.4.7: a hint is only used when the baseline's route is there to take over; the hint is never trusted beyond what the request carries
+        if (rq.prefixRoute && rq.prefixSafeUntilTick > 0) m_a.prefix = rq.prefixSafeUntilTick;
     }
     Active& A = m_a;
     gdfwr::fw::TrialReport& rep = A.rep;
@@ -163,11 +168,24 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
     int sinceCheck = 0;
     for (;; A.t++) {
         const int t = A.t;
-        // out of time for this frame? Never before 16 ticks of progress, so that every call moves the run on.
-        if (++sinceCheck >= 16 && ((m_sliceTicks > 0 && sinceCheck >= m_sliceTicks) || (m_deadlineMs > 0.0 && nowMs() > m_deadlineMs))) {
-            gdfwr::fw::TrialReport p;
-            p.pending = true;
-            return p;
+        // out of time for this frame? Never before 16 ticks of progress, so that every call moves the run on. The clock is read every 64 ticks (v0.4.7: it used to be read on
+        // every tick after the 16th); a run can therefore overshoot its slice by up to 63 ticks, about a millisecond.
+        ++sinceCheck;
+        if (sinceCheck >= 16) {
+            bool out = m_sliceTicks > 0 && sinceCheck >= m_sliceTicks;
+            if (!out && m_deadlineMs > 0.0 && (sinceCheck & 63) == 0) out = nowMs() > m_deadlineMs;
+            if (out) {
+                gdfwr::fw::TrialReport p;
+                p.pending = true;
+                return p;
+            }
+        }
+        // The end of the unchanged prefix: the state now is the baseline's state at the start of tick `prefix`. The route of the prefix is the baseline's (taken over here, only
+        // for the ticks this run really reached), and the snapshot the next change is measured against is the real one.
+        if (A.prefix > 0 && !A.prefixDone && t >= A.prefix) {
+            A.prefixDone = true;
+            for (auto const& ev : *rq.prefixRoute) if (ev.tick >= 0 && ev.tick < A.prefix) rep.route.push_back(ev);
+            A.prev = routeSnapshot(m_pl);
         }
         if (t > rq.hardLimitTick) {
             rep.end = rq.toCompletion ? Termination::Invalid : Termination::Horizon;
@@ -201,7 +219,8 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         stepTick(m_pl);
         rep.endTick = t;
         rep.ticksSimulated++;
-        noteRoute(t, routeSnapshot(m_pl));
+        const bool inPrefix = A.prefix > 0 && t < A.prefix;      // v0.4.7: nothing that the baseline has not already shown can happen here; every tick is still stepped
+        if (!inPrefix) noteRoute(t, routeSnapshot(m_pl));
 
         if (S.sim.dead) {
             rep.end = Termination::Died;
@@ -220,7 +239,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         }
         // The end of the level. The hooks of playEndAnimationToPos / levelComplete set sim.done and the game's own end flag is read by levelEndReason: both
         // are the GAME saying so. The end-portal position rule is the safety net; the result says when it was the one that ended the run (endVia).
-        if (char const* how = S.sim.done ? "game end hook" : levelEndReason(m_pl, m_startX)) {
+        if (char const* how = S.sim.done ? "game end hook" : inPrefix ? nullptr : levelEndReason(m_pl, m_startX)) {
             rep.end = Termination::LevelEnd;
             rep.endVia = how;
             return finish(rq);
