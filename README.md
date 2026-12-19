@@ -13,6 +13,15 @@
 * **Q: Why does the logo look like slop?**
   * **A:** Don't ask. Next question.
 
+FEBRUARY GOAL
+* **Super-Fast Analysis:** Massively sped up frame window calculations for instant feedback.
+* **Pinpoint Accuracy:** Fine-tuned the math to be as accurate as possible.
+* **Sub-Ticks:** Adding sub-tick precision tracking.
+* **Pathfinder:** New pathfinder integration included.
+* **Cool Panel:** Fresh, upgraded UI panel that actually looks good.
+* **FFmpeg Support:** Added native FFmpeg support for video/frame processing.
+* **Secret Measurement:** Adding a brand-new secret measurement tool.
+* **And More:** Pretty much everything else I could cram into this from my head!
 
 
 ## Build
