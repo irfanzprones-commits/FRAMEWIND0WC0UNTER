@@ -129,15 +129,27 @@ void FwAnalysisJob::planFrames() {
     m_sim->useFrameShape(m_set.frameShape == "always");
 }
 
+// v0.4.10: which refusals of the baseline mean "the silent replay left the path of the real playback". 0.4.9 only knew the first one; the report that came back (Wave challenge 11,
+// log line "analysis refused: BASELINE_DIED - The unchanged macro dies at tick 781 in the silent replay") was the second one: the same early mode change, after which the silent replay
+// hit an object that the real playback (which finished the level) passed, so the retry never ran. planFrames() has already made sure that a real playback of THIS macro exists and did
+// NOT die, so a death in the silent replay is a difference from it, exactly as a mismatch is. (BASELINE_NO_END is how a simulator would say that the replay did not reach the end;
+// this game adapter reports such a replay as BASELINE_INVALID instead, so for it that case is NOT retried: only the first two codes happen here.)
+static bool leftThePathOfTheRealPlayback(std::string const& code) {
+    return code == "BASELINE_ORIGINAL_MISMATCH" || code == "BASELINE_DIED" || code == "BASELINE_NO_END";
+}
+
 bool FwAnalysisJob::retryWithFrames() {
     if (m_framesTried || m_cancelled || !m_engine || m_set.frameShape == "off") return false;
     auto const* f = m_engine->baselineFailure();
-    if (!f || f->code != "BASELINE_ORIGINAL_MISMATCH") return false;
+    if (!f || !leftThePathOfTheRealPlayback(f->code)) return false;
     if (m_sim->framed() || !m_sim->canFrame()) return false;   // already in display frames, or no shape to copy / not stepped with update()
     m_framesTried = true;
     m_singleStepFailure = f->message;
-    log::info("GDFWR: the silent replay (one update() call per tick) differs from the real playback: {}. Trying again in the display frames of the real playback ({} ticks per update() call).",
-              f->message, State::get().frameDefault);
+    m_singleStepCode = f->code;
+    m_firstRun = m_sim->lastFullRun();   // the single-step run: its comparison with the real playback is written too (the frames' run replaces it in the simulator)
+    m_haveFirstRun = !m_firstRun.samples.empty();
+    log::info("GDFWR: the silent replay (one update() call per tick) does not follow the real playback ({}: {}). Trying again in the display frames of the real playback ({} ticks per update() call).",
+              f->code, f->message, State::get().frameDefault);
     m_sim->useFrameShape(true);
     m_engine = makeEngine();
     return true;
@@ -226,8 +238,27 @@ void FwAnalysisJob::runProbeStep() {
     if (!m_sim || !m_sim->probe().moved || m_sim->probe().died || m_inputs.empty()) return;   // the silent game did not even run: there is nothing to compare
     m_sim->setSliceDeadline(0.0);
     auto& S = State::get();
+    // v0.4.10: the baseline was refused because the silent replay left the path of a real playback that finished the level: the probe then compares the macro with that playback in
+    // every set-up, tick by tick, and the next recording of a playback is taken around the tick at which the last silent run first differed (State::probe.autoFocus).
+    bool compareTrace = false;
+    if (auto const* f = m_engine ? m_engine->baselineFailure() : nullptr) {
+        compareTrace = m_set.tracePlayback && leftThePathOfTheRealPlayback(f->code);
+        if (compareTrace) {
+            auto const& run = m_sim->lastFullRun();
+            int at = -1;
+            if (!run.samples.empty()) {
+                auto const cmp = gdfwr::compareSamples(run.samples, gdfwr::tickSeries(S.trace));
+                if (cmp.ok) at = cmp.firstOver;
+            }
+            if (at < 0 && run.died) at = run.deathTick;
+            if (at >= 0) {
+                S.probe.autoFocus = at;
+                log::info("GDFWR: the silent replay first leaves the real playback at tick {}. The next Replay is recorded around that tick (State probe focus; or set \"Probe: also record around tick\").", at);
+            }
+        }
+    }
     try {
-        m_probe = runProbe(m_pl, m_inputs, m_file, S.cfgBase, describeSetup());
+        m_probe = runProbe(m_pl, m_inputs, m_file, S.cfgBase, describeSetup(), compareTrace);
     } catch (std::exception const& e) {
         log::warn("GDFWR: the probe failed: {}", e.what());
         return;
@@ -270,7 +301,7 @@ void FwAnalysisJob::finalize() {
 void FwAnalysisJob::explainRefusal(gdfwr::fw::BaselineFailure const& f) {
     m_message = f.message;
     if (m_framesTried)   // v0.4.9: both ways of stepping were tried against the real playback
-        m_message = "The silent replay was tried in two ways and neither equals the real playback.\nOne update() call per tick: " + m_singleStepFailure +
+        m_message = "The silent replay was tried in two ways and neither follows the real playback.\nOne update() call per tick: " + m_singleStepFailure +
                     "\nIn the display frames of the real playback: " + f.message;
     if (f.code == "BASELINE_NO_REAL_PLAYBACK" && !m_set.tracePlayback)
         m_message += "\nThe setting \"Record the real playback and compare it\" is off, so no playback is recorded. Turn it on, or set the baseline proof to \"self-consistent\".";
@@ -283,6 +314,20 @@ void FwAnalysisJob::explainRefusal(gdfwr::fw::BaselineFailure const& f) {
     std::string err;
     auto files = writeTraceFiles(m_report, m_file.level.name, recordingsDir(), err);
     std::vector<std::string> extra;
+    // v0.4.10: the first try (one update() call per tick) is compared with the real playback too: its comparison goes next to the one of the display frames
+    if (m_framesTried && m_haveFirstRun) {
+        auto first = makeTraceReport(m_file, m_firstRun);
+        if (first.compared) {
+            std::string err1;
+            auto files1 = writeTraceFiles(first, m_file.level.name, recordingsDir(), err1, "-1step");
+            for (auto const& p : files1) files.push_back(p);
+            if (!err1.empty()) err += (err.empty() ? "" : "; ") + err1;
+            if (!first.headline.empty()) {
+                extra.push_back("With one update() call per tick: " + first.headline);
+                log::info("GDFWR-TRACE (one update() call per tick) {}", first.headline);
+            }
+        }
+    }
     if (!files.empty()) {
         std::string line = "The numbers are saved as csv files (open them in a spreadsheet): ";
         for (size_t i = 0; i < files.size(); i++) line += std::string(i ? ", " : "") + files[i].filename().string();

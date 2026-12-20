@@ -180,7 +180,14 @@ struct ProbeState {
     uint64_t lastWritten = 0;   // the number of the last dump that went into `text`
     std::deque<std::pair<uint64_t, std::string>> ring;   // the last few dumps, whatever the window: a death outside the window still has its last ticks
     int adopted = 0;            // the silent set-up (variant id, see core/Probe.hpp) that is in use because it matched a real death earlier (0 = none)
-    void reset() { armed = false; from = 0; to = -1; firstInput = -1; text.clear(); macroHash = 0; levelId = 0; full = false; deathDone = false; seq = 0; lastWritten = 0; ring.clear(); }
+    // v0.4.10: a second window of full dumps around ONE tick: the setting "probe-focus-tick", or - when that is 0 - the tick at which the silent replay first differed from the real
+    // playback in the last analysis that was refused (autoFocus, kept across playbacks like `adopted`). The recording of the NEXT Replay then holds what the real game has there.
+    int focus = -1;             // that tick (-1 = no second window)
+    int ffrom = 0, fto = -1;    // the ticks of the second window
+    bool focusMarked = false;   // the marker line of the second window is in the text
+    int autoFocus = -1;         // set by the analysis job after a refusal (-1 = none)
+    void reset() { armed = false; from = 0; to = -1; firstInput = -1; text.clear(); macroHash = 0; levelId = 0; full = false; deathDone = false; seq = 0; lastWritten = 0; ring.clear();
+                   focus = -1; ffrom = 0; fto = -1; focusMarked = false; }
 };
 
 // A silent run whose inputs are applied by the processCommands hook, inside the game's own loop (what a real playback does), instead of by the loop that calls update().

@@ -8,7 +8,14 @@ This is the honest ledger of the rebuild described in `ANALYSIS_AUDIT.md`; secti
 
 The environment this was built in had a C++ compiler only: no Geode SDK, no CMake, no network, no game. Everything below is read in that light.
 
-## 0. What 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+## 0. What 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+
+### 0.4.10 (and 0.4.9): the display-frame retry that never ran, and the tick-by-tick probe (not run in the game)
+- **Proven by the owner's files of 2026-12-19 (0.4.9, "Wave challenge 11"):** the log refuses with `BASELINE_DIED` at tick 781 and has no retry line, so the 0.4.9 display-frame mode has never been run in the real game (`retryWithFrames` handled `BASELINE_ORIGINAL_MISMATCH` only; 0.4.10 also handles `BASELINE_DIED`).
+  The real playback is 490 frames of 4 ticks; one update() call per tick equals it for ticks 0 to 672; the vertical-speed halving of a mode change shows at the start of tick 673 in the silent replay and of tick 675 in the real playback (the same real frame, ticks 672 to 675); 109 of 782 compared ticks differ; the silent replay dies at 781 on object 103.
+- **Not proven / unknown:** why the real change is later (the 0.4.9 explanation, per-`update()` bookkeeping, is a guess that these files neither confirm nor refute: the real change is in the third step of its frame); whether display-frame stepping makes this macro pass the gate; whether any of the probe's set-ups 1-11 does.
+  Gap 24 (that the real game agrees with the local runs at moved macros) is unchanged. **TESTED (fake game):** the retry on a death, the "tried in two ways" refusal and its three CSV files, the tick-by-tick comparison and its adoption of a set-up that equals the real playback (and the next job using it), the second recording window
+  (`tests/fw_adapter_test.cpp`, 574 checks; `tests/test_core.cpp`, 915 checks, both also under ASan + UBSan). **SYNTAX-CHECKED ONLY:** the setting `probe-focus-tick` and everything in `src/game/Probe.cpp` that reads the game's members (all optional bindings, as before).
 
 ### 0.4.8: the leftover half tick, the ring display, the resume of a playback, Save point (not run in the game)
 - **Proven by the owner's files `wave_2026-12-17_1845` and `wave_2_2026-12-17_1850` (same level, the second cut after the release at tick 75):** the first press (tick 35, window 0..+2 in both) reads 3 in the cut level and 1 in the full level,

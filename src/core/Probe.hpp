@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "Trace.hpp"   // v0.4.10: TickSeries, Sample
+
 namespace gdfwr {
 
 // What the real game did with this macro (the last Replay of it), when that is known.
@@ -57,6 +59,54 @@ bool probeMatchesReal(ProbeRunResult const& silent, ProbeOracle const& real);
 // does not. Only with a usable oracle (the real playback DIED).
 int chooseAdoptedVariant(std::vector<ProbeVariantRow> const& rows, ProbeOracle const& real);
 
+// ---- v0.4.10: the silent replay of the macro in every set-up against the REAL playback, tick by tick ----------------------------------------------------------------
+// A real playback that FINISHED the level is an oracle as well: the baseline gate demands that the silent replay equals it at every tick, and when the gate refused ("the silent
+// replay differs at tick 673" / "the unchanged macro dies at tick 781") the question is in which set-up of the silent replay it does. Reported on "Wave challenge 11": one update()
+// call per tick put a wave portal 2 ticks earlier than the real playback, which ran 4 ticks per update() call. Nothing here tunes anything: a set-up is only ADOPTED (ids 1-11,
+// the set-ups the normal trial loop can run) when it equals the real playback through the horizon and the set-up Analyze used does not; the gate still checks the whole macro.
+inline constexpr int kProbeTraceVariantCount = 16;   // 0..13 as the rows above, 14 = the display frames of the real playback, 15 = display frames + sections / active list / visibility
+
+struct ProbeTraceRow {
+    int id = 0;
+    std::string name;
+    bool adoptable = false;
+    bool ran = false;
+    std::string whyNot;          // when !ran
+    int ticks = 0;               // samples of the silent run (ticks 0 .. ticks-1)
+    bool died = false;
+    int deathTick = -1;
+    bool ended = false;          // the level ended in the silent run
+    std::string killerText;
+    std::string stopNote;        // the run stopped for another reason (a frame that did not take its steps)
+    int compared = 0;            // ticks that were compared with the real playback (up to the horizon)
+    int firstOver = -1;          // the first tick at which a value differs by more than epsilon (-1 = none)
+    int overCount = 0;           // compared ticks that differ
+    std::string diff;            // what differs at firstOver, e.g. "yVel -3.5940 (real -7.1880)"
+};
+
+struct ProbeTraceInfo {
+    bool done = false;           // a comparison was made
+    std::string why;             // when !done
+    int realTicks = 0;           // ticks of the real playback that have data
+    int realLast = -1;           // the last of them
+    int rowZeroCap = 0;          // the set-up Analyze uses was run (and compared) up to this tick
+    int horizon = 0;             // the other set-ups were run (and compared) up to this tick
+    int baseFirstOver = -1;      // the first difference of row 0 (-1 = none)
+    std::string shapeText;       // the display frames of the real playback in words ("4 ticks per frame (488 frames)")
+    std::vector<ProbeTraceRow> rows;   // by id; a row that was not run says why
+};
+
+// Compares one silent run (sim[t] = the state at the START of tick t) with the real playback up to `horizon` and fills the comparison fields of `row` (ticks, compared, firstOver, overCount, diff).
+void probeTraceFill(ProbeTraceRow& row, std::vector<Sample> const& sim, TickSeries const& real, int horizon);
+// The silent run equals the real playback at every tick up to the horizon: it ran, did not die, differs nowhere and reached the horizon.
+bool probeTraceEqual(ProbeTraceRow const& row, int horizon);
+// 0 = nothing to adopt. Otherwise the id of the first ADOPTABLE row (1..11, never row 0) that equals the real playback through the horizon, while row 0 (the set-up Analyze used) has a difference.
+int chooseAdoptedByTrace(ProbeTraceInfo const& t);
+// One row in words (the report and the tests use it).
+std::string probeTraceRowText(ProbeTraceRow const& r, int horizon);
+// "4 ticks per frame (488 frames)" / "3, 4, 4, 4, ..." for the report: what the real playback's display frames were like.
+std::string probeShapeText(std::vector<uint8_t> const& shape);
+
 struct ProbeReportInput {
     std::string modVersion, gameVersion, levelName;
     int64_t levelId = 0;
@@ -72,6 +122,13 @@ struct ProbeReportInput {
     std::string silentDump;                 // the per-tick dump of the silent run in the set-up Analyze uses
     std::string realDump;                   // the per-tick dump recorded during the real playback (empty: none was recorded)
     std::vector<std::string> notes;
+    // v0.4.10
+    ProbeTraceInfo trace;                   // the comparison with a real playback that finished the level
+    bool adoptedByTrace = false;            // adoptedId was chosen by that comparison, not by a real death
+    std::string silentFocusDump;            // one update() call per tick, the ticks around the first difference (the state at the start of each tick)
+    std::string silentFrameDump;            // display frames, the state at the START of each frame around the first difference of that run
+    int silentFocusTick = -1, silentFrameTick = -1;   // the first differences those two dumps are about
+    int realFocusFrom = 0, realFocusTo = -1;   // the ticks of the focus window of the real recording (-1: none was asked for)
 };
 
 std::string renderProbeReport(ProbeReportInput const& in);

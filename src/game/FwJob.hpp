@@ -85,6 +85,9 @@ private:
     gdfwr::fw::ResultHeader m_header;
     bool m_framesTried = false;              // v0.4.9: the baseline was tried again in display frames
     std::string m_singleStepFailure;         // ... and this is what the first try (one update() call per tick) said
+    std::string m_singleStepCode;            // v0.4.10: ... and the code of that refusal
+    SilentRunFacts m_firstRun;               // v0.4.10: the full silent run of the first try (its comparison with the real playback is written next to the second one's)
+    bool m_haveFirstRun = false;
     bool m_finished = false, m_nothing = false, m_cancelled = false, m_stoppedEarly = false;
     bool m_savePoint = false;     // v0.4.8
     int m_resumedWindows = 0;     // v0.4.8

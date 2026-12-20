@@ -392,12 +392,16 @@ gdfwr::TraceReport makeTraceReport(gdfwr::GdfwrFile const& file, SilentRunFacts 
 
 
 std::vector<std::filesystem::path> writeTraceFiles(gdfwr::TraceReport const& r, std::string const& levelName, std::filesystem::path const& dir,
-                                                   std::string& error) {
+                                                   std::string& error, char const* tag) {
     std::vector<std::filesystem::path> written;
     if (!r.compared) return written;
     std::string base = gdfwr::defaultFileName(levelName, localTime(), true, "");   // "Level_2026-11-23_0457"
-    struct Item { char const* suffix; std::string const* text; };
-    for (Item const& it : {Item{"_trace-real-playback.csv", &r.callsCsv}, Item{"_trace-compare.csv", &r.compareCsv}}) {
+    struct Item { std::string suffix; std::string const* text; };
+    std::vector<Item> items;
+    const bool tagged = tag && tag[0] != 0;
+    if (!tagged) items.push_back({"_trace-real-playback.csv", &r.callsCsv});
+    items.push_back({std::string("_trace-compare") + (tagged ? tag : "") + ".csv", &r.compareCsv});
+    for (Item const& it : items) {
         if (it.text->empty()) continue;
         auto path = dir / (base + it.suffix);
         std::vector<uint8_t> bytes(it.text->begin(), it.text->end());

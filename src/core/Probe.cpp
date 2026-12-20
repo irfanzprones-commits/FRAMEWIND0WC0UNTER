@@ -1,5 +1,6 @@
 #include "Probe.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -7,6 +8,20 @@ namespace gdfwr {
 namespace {
 std::string fmt(char const* f, int a) { char b[200]; std::snprintf(b, sizeof b, f, a); return b; }
 std::string fmt2(char const* f, int a, int b2) { char b[240]; std::snprintf(b, sizeof b, f, a, b2); return b; }
+// the fields of two samples that differ by more than eps, in the order x, y, yVel: "y 145.2000 (real 146.4800), yVel -3.5940 (real -7.1880)"
+std::string diffText(Sample const& a, Sample const& b, float eps) {
+    std::string t;
+    auto add = [&](char const* name, float x, float y) {
+        if (!(std::fabs(x - y) <= eps)) {
+            char buf[120];
+            std::snprintf(buf, sizeof buf, "%s%s %.4f (real %.4f)", t.empty() ? "" : ", ", name, double(x), double(y));
+            t += buf;
+        }
+    };
+    add("x", a.x1, b.x1); add("y", a.y1, b.y1); add("yVel", a.vy1, b.vy1);
+    add("x of player 2", a.x2, b.x2); add("y of player 2", a.y2, b.y2); add("yVel of player 2", a.vy2, b.vy2);
+    return t;
+}
 }  // namespace
 
 std::string probeRunText(ProbeRunResult const& r) {
@@ -45,6 +60,76 @@ int chooseAdoptedVariant(std::vector<ProbeVariantRow> const& rows, ProbeOracle c
     return 0;
 }
 
+// ---- v0.4.10: against the real playback, tick by tick ---------------------------------------------------------------------------------------------------
+void probeTraceFill(ProbeTraceRow& row, std::vector<Sample> const& sim, TickSeries const& real, int horizon) {
+    row.ticks = int(sim.size());
+    row.compared = 0;
+    row.firstOver = -1;
+    row.overCount = 0;
+    row.diff.clear();
+    if (sim.empty() || horizon < 0) return;
+    const size_t n = std::min(sim.size(), size_t(horizon) + 1);   // only the ticks up to the horizon take part
+    std::vector<Sample> part(sim.begin(), sim.begin() + std::ptrdiff_t(n));
+    TraceCompare c = compareSamples(part, real, kTraceEpsilon);
+    if (!c.ok) return;
+    row.compared = c.compared;
+    row.firstOver = c.firstOver;
+    row.overCount = c.overCount;
+    if (c.firstOver >= 0) row.diff = diffText(c.simAt, c.realAt, kTraceEpsilon);
+}
+
+bool probeTraceEqual(ProbeTraceRow const& row, int horizon) {
+    return row.ran && !row.died && row.compared > 0 && row.firstOver < 0 && row.ticks > horizon;
+}
+
+int chooseAdoptedByTrace(ProbeTraceInfo const& t) {
+    if (!t.done || t.rows.empty() || t.baseFirstOver < 0) return 0;   // nothing was compared, or the set-up Analyze used has no difference: nothing to change
+    for (size_t i = 1; i < t.rows.size(); i++) {
+        auto const& r = t.rows[i];
+        if (!r.adoptable || r.id <= 0) continue;
+        if (probeTraceEqual(r, t.horizon)) return r.id;
+    }
+    return 0;
+}
+
+std::string probeTraceRowText(ProbeTraceRow const& r, int horizon) {
+    if (!r.ran) return "not run: " + (r.whyNot.empty() ? std::string("no reason given") : r.whyNot);
+    std::string t;
+    if (r.compared <= 0) {
+        t = "no tick could be compared";
+    } else if (r.firstOver >= 0) {
+        t = fmt("first difference at tick %d", r.firstOver);
+        if (!r.diff.empty()) t += ": " + r.diff;
+        t += fmt2("; %d of %d compared ticks differ", r.overCount, r.compared);
+    } else {
+        t = fmt("no difference at any of the %d compared ticks", r.compared);
+    }
+    if (r.died) {
+        t += fmt(". The silent run DIED at tick %d", r.deathTick);
+        if (!r.killerText.empty()) t += " (" + r.killerText + ")";
+    } else if (r.ended) {
+        t += fmt(". The level ended in the silent run (%d ticks)", r.ticks);
+    }
+    if (!r.stopNote.empty()) t += ". " + r.stopNote;
+    if (probeTraceEqual(r, horizon)) t += fmt("  -> EQUAL to the real playback at every tick up to %d", horizon);
+    return t;
+}
+
+std::string probeShapeText(std::vector<uint8_t> const& shape) {
+    if (shape.empty()) return "one update() call per tick (no display frames of more than one tick were recorded)";
+    int count[kMaxFrameTicks + 1] = {};
+    for (uint8_t g : shape) if (g >= 1 && g <= kMaxFrameTicks) count[g]++;
+    std::string t;
+    int best = 1;
+    for (int g = 1; g <= kMaxFrameTicks; g++) if (count[g] > count[best]) best = g;
+    t = fmt2("%d ticks per frame (%d frames)", best, count[best]);
+    std::string other;
+    for (int g = 1; g <= kMaxFrameTicks; g++)
+        if (g != best && count[g] > 0) other += (other.empty() ? "" : ", ") + fmt2("%d x %d", count[g], g);
+    if (!other.empty()) t += "; other frames: " + other + " ticks";
+    return t;
+}
+
 namespace {
 void line(std::string& o, std::string const& s) { o += s; o += '\n'; }
 }  // namespace
@@ -64,12 +149,41 @@ std::vector<std::string> probeSummaryLines(ProbeReportInput const& in, std::stri
             out.push_back(probeMatchesReal(in.rows[0].macro, in.real) ? "It REPRODUCES the real death." : "It does NOT reproduce the real death: the silent replay is not following the real game here.");
         }
     }
-    if (in.adoptedId > 0) {
+    if (in.adoptedId > 0 && in.adoptedByTrace) {
+        std::string nm;
+        for (auto const& r : in.trace.rows) if (r.id == in.adoptedId) nm = r.name;
+        out.push_back("Set-up \"" + nm + "\" equals the real playback at every tick up to " + std::to_string(in.trace.horizon) +
+                      ", the set-up Analyze used does not. It is now used for the silent replay (saved; setting \"Use the silent set-up that matched the real game\"). Press Analyze again: the baseline check still compares the whole macro.");
+    } else if (in.adoptedId > 0) {
         std::string nm;
         for (auto const& r : in.rows) if (r.id == in.adoptedId) nm = r.name;
         out.push_back("Set-up \"" + nm + "\" reproduces the real death. It is now used for the silent replay (saved; setting \"Use the silent set-up that matched the real game\"). Put the macro back and press Analyze again.");
     } else if (in.real.available && in.real.died && !in.rows.empty() && !probeMatchesReal(in.rows[0].macro, in.real)) {
         out.push_back("None of the " + fmt("%d", int(in.rows.size()) - 1) + " other set-ups that were tried reproduces the real death. Nothing was changed.");
+    }
+    // v0.4.10: against a real playback that finished the level
+    if (in.trace.done && !in.trace.rows.empty()) {
+        auto const& T = in.trace;
+        auto const& r0 = T.rows[0];
+        if (!r0.ran) {
+            out.push_back("Tick by tick against the real playback: the set-up Analyze uses could not be run (" + r0.whyNot + ").");
+        } else if (r0.firstOver < 0) {
+            out.push_back("Tick by tick against the real playback (it finished the level): the silent replay of the first try (one update() call per tick) is equal at every one of the " + std::to_string(r0.compared) + " compared ticks.");
+        } else {
+            out.push_back("Tick by tick against the real playback (it finished the level): the silent replay of the first try (one update() call per tick) first differs at tick " + std::to_string(r0.firstOver) +
+                          (r0.diff.empty() ? std::string() : " (" + r0.diff + ")") + ".");
+            std::string eq;
+            int tried = 0;
+            for (size_t i = 1; i < T.rows.size(); i++) {
+                if (!T.rows[i].ran) continue;
+                tried++;
+                if (probeTraceEqual(T.rows[i], T.horizon)) eq += (eq.empty() ? "" : "; ") + std::string("[") + std::to_string(T.rows[i].id) + "] " + T.rows[i].name;
+            }
+            if (!eq.empty()) out.push_back("Equal to the real playback at every tick up to " + std::to_string(T.horizon) + ": " + eq + ".");
+            else out.push_back("None of the " + std::to_string(tried) + " other set-ups that were run equals the real playback at every tick up to " + std::to_string(T.horizon) + ".");
+        }
+    } else if (!in.trace.done && !in.trace.why.empty()) {
+        out.push_back("Not compared tick by tick with the real playback: " + in.trace.why + ".");
     }
     if (!fileName.empty()) out.push_back("Everything the probe saw is in the file " + fileName + " (please send it).");
     return out;
@@ -106,12 +220,39 @@ std::string renderProbeReport(ProbeReportInput const& in) {
         line(o, "    no input: " + probeRunText(r.noClick));
     }
     line(o, "");
-    if (in.adoptedId > 0) {
+    if (in.adoptedId > 0 && !in.adoptedByTrace) {
         std::string nm;
         for (auto const& r : in.rows) if (r.id == in.adoptedId) nm = r.name;
         line(o, fmt("ADOPTED: set-up [%d] \"", in.adoptedId) + nm + "\" reproduces the real death and the set-up Analyze used does not. It is saved and used from the next analysis on.");
     } else if (in.real.available && in.real.died) {
         line(o, "Nothing adopted: " + std::string(!in.rows.empty() && probeMatchesReal(in.rows[0].macro, in.real) ? "the set-up Analyze uses already reproduces the real death." : "no set-up reproduced the real death."));
+    }
+    // v0.4.10: the same macro, tick by tick, against a real playback that finished the level
+    if (in.trace.done || !in.trace.why.empty()) {
+        auto const& T = in.trace;
+        line(o, "");
+        line(o, "== The silent replay against the real playback, tick by tick ==");
+        if (!T.done) {
+            line(o, "Not made: " + T.why + ".");
+        } else {
+            line(o, fmt2("The last Replay of this macro FINISHED the level: %d ticks with data, the last is tick %d.", T.realTicks, T.realLast) + " Its display frames: " + T.shapeText + ".");
+            line(o, "Each run below is the macro in one set-up, compared with that playback at every tick (x, y and yVel of both players must agree within 0.001; the state at the START of the tick, before its input).");
+            line(o, fmt("[0] was run up to tick %d, ", T.rowZeroCap) + fmt("the others up to tick %d (60 ticks after the first difference of [0], or the end of the playback).", T.horizon));
+            line(o, "[14] and [15] step in the display frames of the real playback (one update() call per group of ticks, the inputs applied from inside the game's loop): that is what Analyze does when it tries the baseline a second time.");
+            for (auto const& r : T.rows) {
+                line(o, "");
+                line(o, fmt("[%d] ", r.id) + r.name + (r.adoptable || r.id == 0 ? "" : "  (measurement only)"));   // [0] is the set-up Analyze used: neither adopted nor a measurement
+                line(o, "    " + probeTraceRowText(r, r.id == 0 ? T.rowZeroCap : T.horizon));
+            }
+            line(o, "");
+            if (in.adoptedId > 0 && in.adoptedByTrace) {
+                std::string nm;
+                for (auto const& r : T.rows) if (r.id == in.adoptedId) nm = r.name;
+                line(o, fmt("ADOPTED: set-up [%d] \"", in.adoptedId) + nm + "\" equals the real playback at every tick up to " + std::to_string(T.horizon) + " and the set-up Analyze used does not. It is saved and used from the next analysis on (the baseline check still compares the whole macro).");
+            } else if (!T.rows.empty() && T.rows[0].ran && T.rows[0].firstOver >= 0) {
+                line(o, "Nothing adopted: no set-up of the replay with one update() call per tick (1-11) equals the real playback up to the horizon. (14 and 15 are measurements: display frames are not a set-up that is saved.)");
+            }
+        }
     }
     for (auto const& n : in.notes) line(o, n);
     line(o, "");
@@ -129,6 +270,20 @@ std::string renderProbeReport(ProbeReportInput const& in) {
     line(o, in.realDump.empty() ? std::string("(nothing was recorded: play this macro with Replay, with this build, and press Analyze again)") : in.realDump);
     line(o, "---- SILENT replay (the set-up Analyze uses) ----");
     line(o, in.silentDump.empty() ? std::string("(nothing was recorded)") : in.silentDump);
+    // v0.4.10: around the first difference from the real playback
+    if (!in.silentFocusDump.empty() || !in.silentFrameDump.empty()) {
+        line(o, "");
+        if (in.realFocusTo >= in.realFocusFrom && in.realFocusTo >= 0) line(o, fmt2("The real recording has a second window, ticks %d to %d (look for it in the REAL block above: \"focus window\").", in.realFocusFrom, in.realFocusTo));
+        else line(o, "The real playback was NOT recorded around those ticks. To compare, set \"Probe: also record around tick\" to the tick below (or press Replay once more: the next recording takes the tick of this refusal by itself) and press Analyze again.");
+    }
+    if (!in.silentFocusDump.empty()) {
+        line(o, fmt("---- SILENT replay, one update() call per tick, around tick %d (the first difference from the real playback) ----", in.silentFocusTick));
+        line(o, in.silentFocusDump);
+    }
+    if (!in.silentFrameDump.empty()) {
+        line(o, fmt("---- SILENT replay, display frames of the real playback: the state at the START of each frame, around tick %d (the first difference of that run) ----", in.silentFrameTick));
+        line(o, in.silentFrameDump);
+    }
     return o;
 }
 

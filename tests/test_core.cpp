@@ -519,6 +519,39 @@ TEST(trace_recording_rules) {
     for (auto e : {TraceEnd::Running, TraceEnd::Completed, TraceEnd::Died, TraceEnd::Left, TraceEnd::Analyze}) CHECK(traceEndText(e)[0] != 0);
 }
 
+// v0.4.9: the frame shape of a real playback = the ticks per update() call, read from the isLastTick flags (Wave challenge 11: 3 ticks, then 4, 4, 4 ...)
+static RealTrace shapedTrace(std::vector<int> const& groups, bool leaveLastOpen = false) {
+    RealTrace tr;
+    tr.begin(99, 4242, "Test Level", 0);
+    int t = 0;
+    for (size_t g = 0; g < groups.size(); g++)
+        for (int i = 0; i < groups[g]; i++, t++) {
+            const bool last = i == groups[g] - 1 && !(leaveLastOpen && g + 1 == groups.size());
+            int idx = tr.beginCall(t, double(t), 1.f / 240.f, 1.f, last ? TraceFlag::LastTick : uint8_t(0), Sample{});
+            tr.endCall(idx, double(t));
+        }
+    return tr;
+}
+TEST(trace_frame_shape) {
+    auto a = frameShapeOf(shapedTrace({3, 4, 4, 4, 4}));
+    CHECK_EQ(a.size(), size_t(5));
+    CHECK(a.size() == 5 && a[0] == 3 && a[1] == 4 && a[4] == 4);
+    CHECK_EQ(frameShapeDefault(a), 4);
+    auto open = frameShapeOf(shapedTrace({4, 4, 2}, true));              // the playback ended inside a frame: the open group is kept as seen
+    CHECK(open == (std::vector<uint8_t>{4, 4, 2}));
+    CHECK(frameShapeOf(shapedTrace({1, 1, 1, 1})).empty());              // one tick per frame is the silent replay's own way: nothing to copy
+    CHECK(frameShapeOf(RealTrace{}).empty());
+    CHECK(frameShapeOf(shapedTrace({20, 4})).empty());                   // a group longer than kMaxFrameTicks is not a frame
+    RealTrace gap = shapedTrace({4, 4});                                // a tick is missing (a pause): the grouping cannot be read
+    gap.calls[5].tick = 6;
+    CHECK(frameShapeOf(gap).empty());
+    RealTrace late;                                                      // a trace that does not start at tick 0
+    late.begin(1, 1, "L", 0);
+    for (int t = 5; t < 13; t++) { int i = late.beginCall(t, double(t), 1.f / 240.f, 1.f, (t - 5) % 4 == 3 ? TraceFlag::LastTick : uint8_t(0), Sample{}); late.endCall(i, double(t)); }
+    CHECK(frameShapeOf(late).empty());
+    CHECK_EQ(frameShapeDefault({}), 1);
+}
+
 TEST(trace_tick_series_and_stats) {
     RealTrace tr;
     tr.begin(1, 1, "L", 0);
@@ -1397,4 +1430,173 @@ TEST(real_trace_keeps_the_killer_object_as_numbers_before_the_text_closes_the_do
     tr.noteKillObject(false, 0, 0.f, 0.f);                                          // destroyPlayer was called without an object
     tr.noteKill(5, "no object");
     CHECK(!tr.killHasObject && tr.killTick == 5);
+}
+
+// ---- v0.4.10: the macro in every set-up against a real playback that FINISHED the level (the game side is in tests/fw_adapter_test.cpp) -------------------------------------------------
+static ProbeTraceRow traceRowOf(int id, char const* name, bool adoptable, bool ran = true) { ProbeTraceRow r; r.id = id; r.name = name; r.adoptable = adoptable; r.ran = ran; if (!ran) r.whyNot = "not run"; return r; }
+// the silent run of the "Wave challenge 11" kind: equal until `from`, then the vertical speed is off (the portal came earlier) and the player drifts
+static std::vector<Sample> offFrom(std::vector<Sample> v, int from) {
+    for (int t = from; t < int(v.size()); t++) { v[size_t(t)].vy1 -= 3.5f; v[size_t(t)].y1 -= 1.25f * float(t - from + 1) * 0.01f + 1.f; }
+    return v;
+}
+
+TEST(probe_trace_fill_finds_the_first_difference_and_says_what_differs) {
+    auto real = tsmRun(300);
+    auto series = tickSeries(traceOf(real));
+    ProbeTraceRow same = traceRowOf(1, "same", true);
+    probeTraceFill(same, real, series, 200);
+    CHECK_EQ(same.ticks, 300);
+    CHECK_EQ(same.compared, 201);                                            // ticks 0 to 200 take part, and only those
+    CHECK_EQ(same.firstOver, -1); CHECK_EQ(same.overCount, 0); CHECK(same.diff.empty());
+    CHECK(probeTraceEqual(same, 200));
+    CHECK(!probeTraceEqual(same, 300));                                      // the run has no tick 300: it did not reach that horizon
+    ProbeTraceRow off = traceRowOf(2, "off", true);
+    probeTraceFill(off, offFrom(real, 120), series, 200);
+    CHECK_EQ(off.firstOver, 120);
+    CHECK_EQ(off.overCount, 81);                                             // ticks 120 to 200
+    CHECK(off.diff.find("yVel ") != std::string::npos && off.diff.find("(real ") != std::string::npos && off.diff.find("x ") == std::string::npos);   // x is equal: not listed
+    CHECK(!probeTraceEqual(off, 200));
+    // the horizon decides which ticks take part: judged only up to tick 100 the same run is equal
+    ProbeTraceRow off100 = traceRowOf(2, "off", true);
+    probeTraceFill(off100, offFrom(real, 120), series, 100);
+    CHECK(off100.firstOver == -1 && off100.compared == 101 && probeTraceEqual(off100, 100));
+    // a difference AFTER the horizon is not seen (the gate looks at the whole macro, the probe only up to its horizon)
+    ProbeTraceRow late = traceRowOf(3, "late", true);
+    probeTraceFill(late, offFrom(real, 250), series, 200);
+    CHECK_EQ(late.firstOver, -1); CHECK(probeTraceEqual(late, 200));
+    // a run that died, did not run, or stopped before the horizon is never "equal"
+    ProbeTraceRow died = traceRowOf(4, "died", true); died.died = true; died.deathTick = 150;
+    probeTraceFill(died, std::vector<Sample>(real.begin(), real.begin() + 151), series, 200);
+    CHECK_EQ(died.firstOver, -1); CHECK(!probeTraceEqual(died, 200));
+    ProbeTraceRow short1 = traceRowOf(5, "short", true);
+    probeTraceFill(short1, std::vector<Sample>(real.begin(), real.begin() + 150), series, 200);
+    CHECK(short1.compared == 150 && short1.firstOver == -1 && !probeTraceEqual(short1, 200));
+    ProbeTraceRow none = traceRowOf(6, "none", true, false);
+    CHECK(!probeTraceEqual(none, 200));
+    // nothing to compare with: no tick compared, never equal
+    ProbeTraceRow empty = traceRowOf(7, "empty", true);
+    probeTraceFill(empty, {}, series, 200);
+    CHECK(empty.compared == 0 && !probeTraceEqual(empty, 200));
+}
+
+TEST(probe_adopts_by_trace_only_an_adoptable_set_up_that_equals_the_real_playback_when_the_first_does_not) {
+    auto real = tsmRun(300);
+    auto series = tickSeries(traceOf(real));
+    ProbeTraceInfo T;
+    T.done = true; T.horizon = 200; T.realLast = 299; T.realTicks = 300; T.rowZeroCap = 299; T.baseFirstOver = 120;
+    for (int id = 0; id < kProbeTraceVariantCount; id++) T.rows.push_back(traceRowOf(id, "v", id >= 1 && id <= 11, false));
+    auto fill = [&](int id, std::vector<Sample> const& run) { T.rows[size_t(id)].ran = true; probeTraceFill(T.rows[size_t(id)], run, series, id == 0 ? 299 : 200); };
+    fill(0, offFrom(real, 120));
+    fill(1, offFrom(real, 150));                                              // differs later: no
+    fill(3, real);
+    T.rows[3].died = true; T.rows[3].deathTick = 100;                         // equal as far as it got, but it died: no
+    fill(4, real);                                                            // the first one that equals: 4
+    fill(6, real);
+    fill(12, real);                                                           // equal, but a measurement only
+    fill(14, real);
+    CHECK_EQ(chooseAdoptedByTrace(T), 4);
+    // measurements are never adopted, however equal they are
+    T.rows[4] = traceRowOf(4, "v", true, false); T.rows[6] = traceRowOf(6, "v", true, false);
+    CHECK_EQ(chooseAdoptedByTrace(T), 0);
+    // the set-up Analyze used has no difference: nothing to change
+    fill(4, real); T.baseFirstOver = -1;
+    CHECK_EQ(chooseAdoptedByTrace(T), 0);
+    T.baseFirstOver = 120; T.done = false;
+    CHECK_EQ(chooseAdoptedByTrace(T), 0);                                     // nothing was compared
+    T.done = true; T.rows.clear();
+    CHECK_EQ(chooseAdoptedByTrace(T), 0);
+}
+
+TEST(probe_trace_texts) {
+    ProbeTraceRow r = traceRowOf(2, "x", true);
+    r.ticks = 782; r.compared = 782; r.firstOver = 673; r.overCount = 109; r.diff = "yVel -3.5940 (real -7.1880)"; r.died = true; r.deathTick = 781; r.killerText = "Killed by: object id 103";
+    CHECK(probeTraceRowText(r, 793) == "first difference at tick 673: yVel -3.5940 (real -7.1880); 109 of 782 compared ticks differ. The silent run DIED at tick 781 (Killed by: object id 103)");
+    ProbeTraceRow ok = traceRowOf(14, "y", false);
+    ok.ticks = 794; ok.compared = 794; ok.firstOver = -1;
+    CHECK(probeTraceRowText(ok, 793) == "no difference at any of the 794 compared ticks  -> EQUAL to the real playback at every tick up to 793");
+    ok.ended = true;
+    CHECK(probeTraceRowText(ok, 793).find("The level ended in the silent run (794 ticks)") != std::string::npos);
+    ok.stopNote = "The run stopped at tick 9: the frame took 1 of its 4 steps.";
+    CHECK(probeTraceRowText(ok, 793).find("The run stopped at tick 9") != std::string::npos);
+    ProbeTraceRow nr = traceRowOf(3, "z", true, false); nr.whyNot = "time budget of the probe used up";
+    CHECK(probeTraceRowText(nr, 793) == "not run: time budget of the probe used up");
+    nr.whyNot.clear();
+    CHECK(probeTraceRowText(nr, 793) == "not run: no reason given");
+    ProbeTraceRow zero = traceRowOf(4, "w", true);
+    CHECK(probeTraceRowText(zero, 10).find("no tick could be compared") == 0);
+    // the display frames of the real playback in words
+    std::vector<uint8_t> shape(1, 3); shape.insert(shape.end(), 488, 4);
+    CHECK(probeShapeText(shape) == "4 ticks per frame (488 frames); other frames: 1 x 3 ticks");
+    CHECK(probeShapeText(std::vector<uint8_t>(10, 4)) == "4 ticks per frame (10 frames)");
+    CHECK(probeShapeText({}).find("one update() call per tick") == 0);
+}
+
+TEST(probe_report_and_summary_with_the_trace_comparison) {
+    auto real = tsmRun(300);
+    auto series = tickSeries(traceOf(real));
+    ProbeReportInput in;
+    in.modVersion = "0.4.10"; in.gameVersion = "2.2091"; in.levelName = "Wave challenge 11"; in.levelId = 153964055;
+    in.macroText = "press 348, release 360"; in.setup = "Update stepping"; in.firstInputTick = 348; in.windowFrom = 344; in.windowTo = 393; in.horizon = 448;
+    in.real.available = true; in.real.note = "the last Replay of this macro did not end in a death";
+    in.rows.push_back(row(0, "as set (what Analyze uses)", false, runCompleted(543)));
+    auto& T = in.trace;
+    T.done = true; T.realTicks = 300; T.realLast = 299; T.rowZeroCap = 299; T.horizon = 200; T.baseFirstOver = 120; T.shapeText = "4 ticks per frame (75 frames)";
+    for (int id = 0; id < kProbeTraceVariantCount; id++) T.rows.push_back(traceRowOf(id, id == 6 ? "the active-object list rebuilt in every step" : "set-up", id >= 1 && id <= 11, false));
+    T.rows[0].ran = true; probeTraceFill(T.rows[0], offFrom(real, 120), series, 299);
+    T.rows[6].ran = true; probeTraceFill(T.rows[6], real, series, 200);
+    T.rows[14].ran = true; probeTraceFill(T.rows[14], offFrom(real, 160), series, 200);
+    in.adoptedId = chooseAdoptedByTrace(T); in.adoptedByTrace = in.adoptedId > 0;
+    CHECK_EQ(in.adoptedId, 6);
+    std::string t = renderProbeReport(in);
+    auto has = [&](std::string const& x) { return t.find(x) != std::string::npos; };
+    CHECK(has("== The silent replay against the real playback, tick by tick =="));
+    CHECK(has("FINISHED the level: 300 ticks with data, the last is tick 299. Its display frames: 4 ticks per frame (75 frames)."));
+    CHECK(has("[0] was run up to tick 299, the others up to tick 200"));
+    CHECK(has("[0] set-up\n    first difference at tick 120: y "));
+    CHECK(has("[6] the active-object list rebuilt in every step\n    no difference at any of the 201 compared ticks  -> EQUAL to the real playback at every tick up to 200"));
+    CHECK(has("[14] set-up  (measurement only)\n    first difference at tick 160"));
+    CHECK(has("[3] set-up\n    not run: not run"));
+    CHECK(has("ADOPTED: set-up [6] \"the active-object list rebuilt in every step\" equals the real playback at every tick up to 200 and the set-up Analyze used does not."));
+    CHECK(!has("reproduces the real death and the set-up Analyze used does not"));
+    auto L = probeSummaryLines(in, "");
+    bool first = false, eq = false, adopted = false;
+    for (auto const& l : L) {
+        if (l.find("(it finished the level): the silent replay of the first try (one update() call per tick) first differs at tick 120 (y ") != std::string::npos) first = true;
+        if (l.find("Equal to the real playback at every tick up to 200: [6] the active-object list rebuilt in every step.") != std::string::npos) eq = true;
+        if (l.find("equals the real playback at every tick up to 200, the set-up Analyze used does not. It is now used") != std::string::npos) adopted = true;
+        CHECK(l.find("reproduces the real death") == std::string::npos);
+    }
+    CHECK(first && eq && adopted);
+    // nothing equals it
+    in.adoptedId = 0; in.adoptedByTrace = false; T.rows[6] = traceRowOf(6, "x", true, false);
+    t = renderProbeReport(in);
+    CHECK(has("Nothing adopted: no set-up of the replay with one update() call per tick (1-11) equals the real playback up to the horizon."));
+    L = probeSummaryLines(in, "");
+    bool none = false;
+    for (auto const& l : L) if (l.find("None of the 1 other set-ups that were run equals the real playback at every tick up to 200.") != std::string::npos) none = true;
+    CHECK(none);
+    // the comparison could not be made: the report and the summary say why, in the same words
+    ProbeReportInput in2;
+    in2.real.available = true; in2.real.died = true; in2.real.deathTick = 177;
+    in2.trace.why = "the last real playback of this macro ended in a death";
+    t = renderProbeReport(in2);
+    CHECK(has("== The silent replay against the real playback, tick by tick ==") && has("Not made: the last real playback of this macro ended in a death."));
+    L = probeSummaryLines(in2, "");
+    bool why = false;
+    for (auto const& l : L) if (l == "Not compared tick by tick with the real playback: the last real playback of this macro ended in a death.") why = true;
+    CHECK(why);
+    // no comparison asked for (a normal analysis): the report has no such section
+    ProbeReportInput in3;
+    t = renderProbeReport(in3);
+    CHECK(!has("tick by tick"));
+    // the focus dumps are in the report with the ticks they are about, and the report says whether the real recording has the same window
+    in.silentFocusDump = "T118 SILENT x\n"; in.silentFocusTick = 120; in.silentFrameDump = "T116 SILENT-F y\n"; in.silentFrameTick = 160;
+    in.realFocusFrom = 115; in.realFocusTo = 126;
+    t = renderProbeReport(in);
+    CHECK(has("---- SILENT replay, one update() call per tick, around tick 120 (the first difference from the real playback) ----\nT118 SILENT x"));
+    CHECK(has("---- SILENT replay, display frames of the real playback: the state at the START of each frame, around tick 160 (the first difference of that run) ----\nT116 SILENT-F y"));
+    CHECK(has("The real recording has a second window, ticks 115 to 126"));
+    in.realFocusTo = -1;
+    t = renderProbeReport(in);
+    CHECK(has("The real playback was NOT recorded around those ticks.") && has("\"Probe: also record around tick\""));
 }

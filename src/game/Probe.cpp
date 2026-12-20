@@ -8,9 +8,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 #include "Bridge.hpp"
 #include "core/FileIO.hpp"
@@ -24,11 +29,13 @@ namespace {
 
 constexpr long kMaxList = 20000;          // never read more entries than this from one list of the game
 constexpr long kMaxGridVisits = 600000;   // nor more than this many objects of the section grids in one dump
-constexpr size_t kMaxText = 230000;       // the real playback's recorder stops writing its window at this size (the death block is always written)
+constexpr size_t kMaxText = 300000;       // the real playback's recorder stops writing its window at this size (the death block is always written); v0.4.10: 230000 -> 300000 for the focus window
 constexpr size_t kRingSize = 16;          // dumps kept for a death that is outside the window
 constexpr int kMaxObjLines = 14;          // objects listed per dump
+constexpr int kFocusLines = 24;           // v0.4.10: ... in the focus window (portals, pads and rings come before the plain blocks there, see dumpState)
+constexpr int kFocusBefore = 5, kFocusAfter = 6;   // v0.4.10: the focus window is the ticks tick - 5 .. tick + 6
 constexpr float kNearX = 45.f, kNearY = 60.f;
-constexpr int kTypeHazard = 2, kTypeDecoration = 7;   // GameObjectType::Hazard / ::Decoration (numbers: the enum itself is not needed)
+constexpr int kTypeSolid = 0, kTypeHazard = 2, kTypeDecoration = 7;   // GameObjectType::Hazard / ::Decoration (numbers: the enum itself is not needed)
 
 #define PR_APPEND(o, ...) do { char b_[420]; std::snprintf(b_, sizeof b_, __VA_ARGS__); (o) += b_; } while (0)
 
@@ -270,7 +277,7 @@ void objectLine(std::string& o, GameObject* ob, LayerLists const& L, Grids const
 
 // One block of text: the state of the player, the layer and the objects near the player. withObjects = false is the cheap form (the player, the layer and the three lists only):
 // the real recorder uses it for every tick outside its window, because it keeps the last ticks before ANY death and a level can have tens of thousands of objects.
-void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, GameObject* force, std::string& out, bool withObjects = true) {
+void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, GameObject* force, std::string& out, bool withObjects = true, int maxLines = kMaxObjLines) {
     if (!pl) return;
     auto* p1 = pl->m_player1;
     const float px = p1 ? p1->getPositionX() : 0.f, py = p1 ? p1->getPositionY() : 0.f;
@@ -300,11 +307,15 @@ void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, G
             cands.push_back({ob, ty, std::fabs(dx)});
         }
     }
-    std::stable_sort(cands.begin(), cands.end(), [](Cand const& a, Cand const& b) {
-        const int ha = a.ty == kTypeHazard ? 0 : 1, hb = b.ty == kTypeHazard ? 0 : 1;
+    // v0.4.10: in the wide form (the focus window) the objects that are neither hazards nor plain blocks (portals, pads, rings, triggers) come before the blocks, so that they are listed
+    // in a crowded place; the normal form is as before (hazards first, then by distance).
+    const bool wide = maxLines > kMaxObjLines;
+    std::stable_sort(cands.begin(), cands.end(), [wide](Cand const& a, Cand const& b) {
+        auto rank = [wide](Cand const& c) { return c.ty == kTypeHazard ? 0 : (wide && c.ty == kTypeSolid ? 2 : 1); };
+        const int ha = rank(a), hb = rank(b);
         return ha != hb ? ha < hb : a.dx < b.dx;
     });
-    if (int(cands.size()) > kMaxObjLines) cands.resize(size_t(kMaxObjLines));
+    if (int(cands.size()) > maxLines) cands.resize(size_t(maxLines));
     std::vector<GameObject*> want;
     for (auto const& c : cands) want.push_back(c.o);
     if (force && std::find(want.begin(), want.end(), force) == want.end()) want.push_back(force);
@@ -315,7 +326,9 @@ void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, G
 
 }  // namespace
 
-void probeDumpTick(PlayLayer* pl, int tick, char const* tag, bool half, bool last, std::string& out) { dumpState(pl, tick, tag, half, last, nullptr, out); }
+void probeDumpTick(PlayLayer* pl, int tick, char const* tag, bool half, bool last, std::string& out, bool wide) {
+    dumpState(pl, tick, tag, half, last, nullptr, out, true, wide ? kFocusLines : kMaxObjLines);
+}
 
 void probeDumpDeath(PlayLayer* pl, PlayerObject* player, GameObject* obj, int tick, char const* tag, std::string& out) {
     if (!pl) return;
@@ -373,6 +386,10 @@ void probeWindow(int firstInput, int& from, int& to) {
     from = std::max(0, firstInput - 4);
     to = std::max(0, firstInput) + 45;
 }
+void focusWindow(int tick, int& from, int& to) {   // v0.4.10
+    from = std::max(0, tick - kFocusBefore);
+    to = std::max(0, tick) + kFocusAfter;
+}
 }  // namespace
 
 void probeRealArm() {
@@ -392,20 +409,38 @@ void probeRealArm() {
     S.probe.firstInput = first;
     probeWindow(first, S.probe.from, S.probe.to);
     PR_APPEND(S.probe.text, "Recorder of the REAL playback: first input at tick %d, window of ticks %d to %d (the ticks before a death are kept as well).\n", first, S.probe.from, S.probe.to);
+    // v0.4.10: a second window around one tick: the setting, or the tick at which the silent replay first differed in the last refused analysis
+    int focus = int(Mod::get()->getSettingValue<int64_t>("probe-focus-tick"));
+    char const* why = "setting \"Probe: also record around tick\"";
+    if (focus <= 0 && S.probe.autoFocus > 0) { focus = S.probe.autoFocus; why = "the tick at which the silent replay first differed from the real playback in the last refused analysis"; }
+    if (focus > 0) {
+        S.probe.focus = focus;
+        focusWindow(focus, S.probe.ffrom, S.probe.fto);
+        PR_APPEND(S.probe.text, "Second window (focus) of ticks %d to %d around tick %d (%s), with up to %d objects per tick.\n", S.probe.ffrom, S.probe.fto, focus, why, kFocusLines);
+    }
 }
 
 void probeRealTick(PlayLayer* pl, int tick, bool half, bool last) {
     auto& P = State::get().probe;
-    if (!P.armed || P.deathDone || !pl || tick < P.from) return;   // before the window nothing is recorded: a playback is thousands of ticks long
+    if (!P.armed || P.deathDone || !pl) return;
+    const bool hasFocus = P.focus > 0 && P.fto >= P.ffrom;
+    if (tick < (hasFocus ? std::min(P.from, P.ffrom) : P.from)) return;   // before the window nothing is recorded: a playback is thousands of ticks long
     std::string d;
-    const bool inWindow = tick <= P.to && !P.full;
-    dumpState(pl, tick, "REAL", half, last, nullptr, d, inWindow);   // outside the window: the cheap form (see dumpState)
+    const bool inFocus = hasFocus && tick >= P.ffrom && tick <= P.fto;
+    const bool inWindow = (inFocus || (tick >= P.from && tick <= P.to)) && !P.full;
+    dumpState(pl, tick, "REAL", half, last, nullptr, d, inWindow, inFocus ? kFocusLines : kMaxObjLines);   // outside the window: the cheap form (see dumpState)
     P.seq++;
     if (inWindow) {
-        if (P.text.size() + d.size() > kMaxText) {
+        std::string head;
+        if (inFocus && !P.focusMarked) {
+            P.focusMarked = true;
+            PR_APPEND(head, "---- focus window: ticks %d to %d around tick %d ----\n", P.ffrom, P.fto, P.focus);
+        }
+        if (P.text.size() + head.size() + d.size() > kMaxText) {
             P.full = true;
             P.text += "(size limit reached: the rest of the window is not in this file)\n";
         } else {
+            P.text += head;
             P.text += d;
             P.lastWritten = P.seq;
         }
@@ -444,6 +479,8 @@ char const* probeVariantName(int id) {
         case 11: return "sections rebuilt + active list rebuilt + visibility updated";
         case 12: return "inputs applied by the game's own loop, 1 step per update() call";
         case 13: return "inputs applied by the game's own loop, 4 steps per update() call (60 FPS)";
+        case 14: return "display frames of the real playback (one update() call per group of ticks, as in its trace)";
+        case 15: return "display frames of the real playback + sections / active list / visibility";
         default: return "?";
     }
 }
@@ -463,8 +500,8 @@ SilentCfg probeVariantCfg(int id, SilentCfg const& base) {
         case 8: c.warmup = 4; break;
         case 9: c.warmup = 64; break;
         case 10: c.forceDamage = true; break;
-        case 11: c.rebuildSections = c.resetActive = c.visEachTick = true; break;
-        default: break;   // 0, 12, 13: the set-up as it is (12 and 13 differ in HOW the loop runs)
+        case 11: case 15: c.rebuildSections = c.resetActive = c.visEachTick = true; break;
+        default: break;   // 0, 12, 13, 14: the set-up as it is (12, 13 and 14 differ in HOW the loop runs)
     }
     return c;
 }
@@ -546,6 +583,197 @@ gdfwr::ProbeRunResult runOne(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> c
     return r;
 }
 
+// ---- v0.4.10: a silent run that keeps the state at the start of every tick (to compare it with the real playback) -----------------------------------------------------
+struct SampledSpec {
+    int horizon = 0;                               // the last tick to simulate
+    int frameFixed = 0;                            // > 0: that many steps per update() call (the inputs are applied by the game's own loop)
+    std::vector<uint8_t> const* shape = nullptr;   // != null: the display frames of the real playback (one update() call per group of ticks)
+    int shapeDefault = 1;                          // the group size after the shape has run out
+    int dumpFrom = 0, dumpTo = -1;                 // the ticks that are written to *dump (one update() call per tick: every tick; frames: the START of each frame that holds one)
+    std::string* dump = nullptr;
+    char const* dumpTag = "SILENT";
+};
+struct SampledRun {
+    bool ran = false;
+    std::string whyNot;
+    std::vector<gdfwr::Sample> samples;            // samples[t] = the state at the START of tick t, before its inputs (what the real playback's trace holds)
+    bool died = false, ended = false;
+    int deathTick = -1;
+    std::string killerText, stopNote;
+};
+
+SampledRun runSampled(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, SilentCfg const& cfg, SampledSpec const& sp) {
+    auto& S = State::get();
+    SampledRun r;
+    S.cfg = cfg;
+    S.stepFix = Mod::get()->getSettingValue<bool>("silent-step-fix") && !cfg.noStepFix;
+    applySilentPractice(pl);
+    S.feed = SimFeed{};
+    pl->removeAllCheckpoints();
+    restartForSim(pl);                 // exactly what every run of the analysis does to start from the level start (RealEngineSimulator::startRun)
+    syncHold(pl, Hold{0, 0});
+    if (S.warmupBad) { r.whyNot = "a warm-up frame took a physics step, so the run would not be the same macro from the same start"; return r; }
+    const float startX = playerX(pl);
+    r.ran = true;
+    r.samples.reserve(size_t(std::max(0, sp.horizon)) + 2);
+    int loopTick = 0;
+    if (sp.shape || sp.frameFixed > 0) {
+        S.feed.on = true;
+        for (auto const& e : inputs) S.feed.events.push_back({int(e.tick), e.edge == gdfwr::fw::Edge::Press, int(e.player)});
+        FrameRun fr;
+        size_t group = 0;
+        int t = 0;
+        while (t <= sp.horizon) {
+            int n = sp.frameFixed;
+            if (sp.shape) n = group < sp.shape->size() ? int((*sp.shape)[group]) : sp.shapeDefault;
+            group++;
+            n = std::clamp(n, 1, gdfwr::kMaxFrameTicks);
+            if (sp.dump && t + n > sp.dumpFrom && t <= sp.dumpTo) probeDumpTick(pl, t, sp.dumpTag, false, false, *sp.dump, true);   // the state at the start of the frame
+            fr.first = t;
+            fr.n = n;
+            fr.wantSample = true;
+            fr.hashFrom = INT_MAX;
+            fr.physFrom = fr.physTo = -1;
+            stepFrame(pl, fr);
+            int got = 0;
+            for (auto const& ft : fr.ticks) {
+                if (!ft.pre) break;
+                r.samples.push_back(ft.sample);
+                got++;
+            }
+            loopTick = t + std::max(0, got - 1);
+            if (S.sim.dead || S.sim.done || levelEndReason(pl, startX)) break;
+            if (got < n) { r.stopNote = "The run stopped at tick " + std::to_string(t + got) + ": the frame that starts at tick " + std::to_string(t) + " took " + std::to_string(got) + " of its " + std::to_string(n) + " steps."; break; }
+            t += n;
+        }
+        S.feed = SimFeed{};
+    } else {
+        size_t next = 0;
+        for (int t = 0; t <= sp.horizon; t++) {
+            if (sp.dump && t >= sp.dumpFrom && t <= sp.dumpTo) probeDumpTick(pl, t, sp.dumpTag, false, true, *sp.dump, true);
+            r.samples.push_back(sampleOf(pl));
+            while (next < inputs.size() && inputs[next].tick <= t) {
+                auto const& e = inputs[next++];
+                OwnButton own;   // v0.4.5: the probe's own input (see State::ownButtons)
+                pl->handleButton(e.edge == gdfwr::fw::Edge::Press, gdfwr::kJump, e.player == 0);   // [BINDING] as in RealEngineSimulator::runTrial
+            }
+            stepTick(pl);
+            loopTick = t;
+            if (S.sim.dead || S.sim.done || levelEndReason(pl, startX)) break;
+        }
+    }
+    if (S.sim.dead) {
+        r.died = true;
+        r.deathTick = S.sim.hookTick >= 0 ? S.sim.hookTick : loopTick;
+        r.killerText = killerText();
+    } else if (S.sim.done || levelEndReason(pl, startX)) {
+        r.ended = true;
+    }
+    return r;
+}
+
+void fillTraceRow(gdfwr::ProbeTraceRow& row, SampledRun const& r, gdfwr::TickSeries const& real, int horizon) {
+    row.ran = r.ran;
+    row.whyNot = r.whyNot;
+    row.died = r.died;
+    row.deathTick = r.deathTick;
+    row.ended = r.ended;
+    row.killerText = r.killerText;
+    row.stopNote = r.stopNote;
+    if (r.ran) gdfwr::probeTraceFill(row, r.samples, real, horizon);
+}
+
+constexpr int kTraceRowZeroCap = 6000;        // the set-up Analyze uses is run (and compared) up to this tick at most
+constexpr int kTraceAfterFirst = 60;          // the other set-ups are run this many ticks after the first difference of the first
+constexpr double kTraceBudgetSeconds = 12.0;  // the whole probe, counted from its start
+constexpr long kTraceBudgetTicks = 60000;
+
+// Runs the macro in every set-up and compares each with the REAL playback (a playback that finished the level). Fills rep.trace and the focus dumps. The caller puts the settings back.
+void runTraceComparison(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, SilentCfg const& usedCfg, SilentCfg const& baseCfg, gdfwr::ProbeReportInput& rep,
+                        std::chrono::steady_clock::time_point t0, int& budgetTicks) {
+    using clock = std::chrono::steady_clock;
+    auto& S = State::get();
+    auto& T = rep.trace;
+    auto elapsed = [&] { return std::chrono::duration<double>(clock::now() - t0).count(); };
+    const gdfwr::TickSeries real = gdfwr::tickSeries(S.trace);
+    T.realTicks = real.ticksWithData();
+    for (int t = real.size() - 1; t >= 0 && T.realLast < 0; t--) if (real.has(t)) T.realLast = t;
+    if (T.realTicks < 16) { T.why = "the real playback has too few ticks to compare (" + std::to_string(T.realTicks) + ")"; return; }
+    const std::vector<uint8_t> shape = gdfwr::frameShapeOf(S.trace);
+    const int shapeDefault = gdfwr::frameShapeDefault(shape);
+    T.shapeText = gdfwr::probeShapeText(shape);
+    T.rows.assign(size_t(gdfwr::kProbeTraceVariantCount), gdfwr::ProbeTraceRow{});
+    for (int id = 0; id < gdfwr::kProbeTraceVariantCount; id++) {
+        auto& row = T.rows[size_t(id)];
+        row.id = id;
+        row.name = probeVariantName(id);
+        row.adoptable = probeVariantAdoptable(id);
+        row.whyNot = "not run";
+    }
+    // [0]: the set-up Analyze used, one update() call per tick, over the whole macro (up to a cap): where is the first difference?
+    {
+        SampledSpec sp;
+        sp.horizon = std::min(T.realLast, kTraceRowZeroCap);
+        SampledRun r = runSampled(pl, inputs, usedCfg, sp);
+        budgetTicks += int(r.samples.size());
+        T.rowZeroCap = sp.horizon;
+        fillTraceRow(T.rows[0], r, real, sp.horizon);
+        T.baseFirstOver = T.rows[0].ran ? T.rows[0].firstOver : -1;
+    }
+    if (!T.rows[0].ran) { T.why = "the set-up Analyze uses could not be run (" + T.rows[0].whyNot + ")"; T.rows.clear(); return; }
+    T.done = true;
+    if (T.baseFirstOver < 0) {
+        for (size_t i = 1; i < T.rows.size(); i++) T.rows[i].whyNot = "not run: the set-up Analyze uses has no difference from the real playback in the ticks that were compared";
+        return;
+    }
+    T.horizon = std::min(T.realLast, T.baseFirstOver + kTraceAfterFirst);
+    const bool canFrames = !shape.empty() && S.stepMode == StepMode::Update;
+    // the others, the ones that are most likely to matter first (the time budget can cut the rest)
+    static constexpr int kOrder[] = {14, 15, 6, 11, 7, 5, 1, 2, 3, 4, 8, 9, 10, 12, 13};
+    for (int id : kOrder) {
+        auto& row = T.rows[size_t(id)];
+        if (elapsed() > kTraceBudgetSeconds || budgetTicks > kTraceBudgetTicks) { row.whyNot = "time budget of the probe used up"; continue; }
+        SampledSpec sp;
+        sp.horizon = T.horizon;
+        SilentCfg cfg = probeVariantCfg(id, baseCfg);   // made from the user's settings, never stacked on an adopted set-up
+        if (id == 14 || id == 15) {
+            if (!canFrames) { row.whyNot = shape.empty() ? "the real playback has no display frame of more than one tick (its trace is one tick per update() call)" : "the game is not stepped with update(): there is no call to group"; continue; }
+            sp.shape = &shape;
+            sp.shapeDefault = shapeDefault;
+        } else if (id == 12) {
+            sp.frameFixed = 1;
+        } else if (id == 13) {
+            sp.frameFixed = 4;
+        }
+        if ((id == 12 || id == 13) && S.stepMode != StepMode::Update) { row.whyNot = "the game is not stepped with update()"; continue; }
+        SampledRun r = runSampled(pl, inputs, cfg, sp);
+        budgetTicks += int(r.samples.size());
+        fillTraceRow(row, r, real, T.horizon);
+    }
+    // the state of the game around the first difference: one update() call per tick (the set-up Analyze used) and, if it differs too, the display frames
+    auto focusDump = [&](SilentCfg const& cfg, SampledSpec sp, int at, std::string& dst, int& atOut) {
+        if (elapsed() > kTraceBudgetSeconds + 2.0 || at < 0) return;
+        sp.horizon = at + kFocusAfter + 2;
+        sp.dumpFrom = std::max(0, at - kFocusBefore);
+        sp.dumpTo = at + kFocusAfter;
+        sp.dump = &dst;
+        SampledRun r = runSampled(pl, inputs, cfg, sp);
+        budgetTicks += int(r.samples.size());
+        atOut = at;
+    };
+    {
+        SampledSpec sp;
+        focusDump(usedCfg, sp, T.baseFirstOver, rep.silentFocusDump, rep.silentFocusTick);
+    }
+    if (T.rows[14].ran && T.rows[14].firstOver >= 0) {
+        SampledSpec sp;
+        sp.shape = &shape;
+        sp.shapeDefault = shapeDefault;
+        sp.dumpTag = "SILENT-F";
+        focusDump(probeVariantCfg(14, baseCfg), sp, T.rows[14].firstOver, rep.silentFrameDump, rep.silentFrameTick);
+    }
+}
+
 std::string macroTextOf(std::vector<gdfwr::fw::InputEvent> const& in) {
     std::string t;
     size_t n = 0;
@@ -578,7 +806,7 @@ gdfwr::ProbeOracle makeOracle(gdfwr::GdfwrFile const& file) {
 }
 }  // namespace
 
-ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, gdfwr::GdfwrFile const& file, SilentCfg const& baseCfg, std::string const& setupText) {
+ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& inputs, gdfwr::GdfwrFile const& file, SilentCfg const& baseCfg, std::string const& setupText, bool compareTrace) {
     using clock = std::chrono::steady_clock;
     auto& S = State::get();
     ProbeResult R;
@@ -602,6 +830,7 @@ ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& in
     const int horizonMacro = rep.real.died ? std::max(rep.real.deathTick, 0) + 40 : std::max(0, first) + 100;
     const int horizonNoInput = std::max(horizonMacro, std::max(0, first) + 240);
     rep.horizon = horizonMacro;
+    const bool skipNoClick = compareTrace && rep.real.available && !rep.real.died;   // v0.4.10: against a finished playback the no-input runs say nothing
 
     std::string silentDump;
     int budgetTicks = 0;
@@ -627,12 +856,26 @@ ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& in
         } else {
             row.macro.whyNot = "not run: the last real playback did not die, so there is no real death to compare with";
         }
-        RunSpec rn;
-        rn.noInput = true;
-        rn.horizon = horizonNoInput;
-        row.noClick = runOne(pl, inputs, cfg, fed, rn);
-        budgetTicks += row.noClick.ticks;
+        if (skipNoClick) {
+            row.noClick.whyNot = "not run: the silent replay is compared with the real playback instead (below)";
+        } else {
+            RunSpec rn;
+            rn.noInput = true;
+            rn.horizon = horizonNoInput;
+            row.noClick = runOne(pl, inputs, cfg, fed, rn);
+            budgetTicks += row.noClick.ticks;
+        }
         rep.rows.push_back(row);
+    }
+    // v0.4.10: the baseline was refused against a real playback that FINISHED the level: the macro in every set-up, tick by tick, next to it
+    if (compareTrace && rep.real.available && !rep.real.died) {
+        try {
+            runTraceComparison(pl, inputs, usedCfg, baseCfg, rep, t0, budgetTicks);
+        } catch (std::exception const& e) {
+            rep.trace.why = std::string("the comparison failed: ") + e.what();
+        }
+    } else if (compareTrace) {
+        rep.trace.why = rep.real.available ? "the last real playback of this macro ended in a death (the comparison above is the one that applies)" : (rep.real.note.empty() ? std::string("no real playback of this macro") : rep.real.note);
     }
     // put everything back as Analyze had it
     S.cfg = usedCfg;
@@ -644,6 +887,12 @@ ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& in
     if (S.probe.macroHash == gdfwr::computeMacroHash(file.macro) && S.probe.levelId == file.level.levelId && !S.probe.text.empty()) rep.realDump = S.probe.text;
     else if (!S.probe.text.empty()) rep.notes.push_back("A recording of the real playback exists, but it is of another macro or level: it is not used.");
     rep.adoptedId = gdfwr::chooseAdoptedVariant(rep.rows, rep.real);
+    if (rep.adoptedId == 0 && rep.trace.done) {   // v0.4.10: a real playback that finished the level: the set-up that equals it
+        rep.adoptedId = gdfwr::chooseAdoptedByTrace(rep.trace);
+        rep.adoptedByTrace = rep.adoptedId > 0;
+    }
+    rep.realFocusFrom = S.probe.focus > 0 ? S.probe.ffrom : 0;
+    rep.realFocusTo = S.probe.focus > 0 ? S.probe.fto : -1;
     if (rep.adoptedId > 0) {
         if (Mod::get()->getSettingValue<bool>("silent-use-adopted")) {
             probeSetAdopted(file.level.levelId, rep.adoptedId);

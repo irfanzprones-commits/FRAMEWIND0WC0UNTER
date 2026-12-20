@@ -116,7 +116,7 @@ public:
     static Mod* get() { static Mod m; return &m; }
     // Tests can change a number setting through stubInts(); the defaults are the ones of mod.json.
     static std::map<std::string, int64_t>& stubInts() {
-        static std::map<std::string, int64_t> m{{"max-checkpoints", 3000}, {"search-reach", 12}, {"repair-max-shift", 10}, {"full-scan-top", 0}};
+        static std::map<std::string, int64_t> m{{"max-checkpoints", 3000}, {"search-reach", 12}, {"repair-max-shift", 10}, {"full-scan-top", 0}, {"probe-focus-tick", 0}};
         return m;
     }
     static std::map<std::string, bool>& stubBools() {   // v0.3.0: the defaults of mod.json (a setting that is not listed is false)

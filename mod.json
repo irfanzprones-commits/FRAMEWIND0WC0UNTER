@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.9",
+	"version": "v0.4.10",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -163,7 +163,7 @@
 		"silent-frame-shape": {
 			"type": "string",
 			"name": "Silent replay in the display frames of the real playback",
-			"description": "The real game runs its physics steps in display frames (60 FPS = 4 steps per frame) and keeps some of its bookkeeping per frame; the old silent replay took one step per update() call. auto (default, 0.4.9): when the silent replay does not equal the real playback, it is tried again in the same groups of steps as the real playback (the baseline gate still decides; nothing is adjusted to agree). always: start in display frames. off: never (0.4.8). Needs a real playback of the macro (Replay) before Analyze.",
+			"description": "The real game runs its physics steps in display frames (60 FPS = 4 steps per frame) and keeps some of its bookkeeping per frame; the old silent replay took one step per update() call. auto (default, 0.4.9): when the silent replay does not equal the real playback, or dies where the real playback did not (0.4.10), it is tried again in the same groups of steps as the real playback (the baseline gate still decides; nothing is adjusted to agree). always: start in display frames. off: never (0.4.8). Needs a real playback of the macro (Replay) before Analyze.",
 			"default": "auto",
 			"one-of": [
 				"auto",
@@ -370,14 +370,22 @@
 		"probe-enabled": {
 			"type": "bool",
 			"name": "Probe: compare the silent replay with the real game",
-			"description": "ON (default): while Replay plays your macro, the mod writes down what the game's collision code holds around the player (a few dozen ticks around your first click, and the last ticks before a death). When Analyze finishes it replays the macro and an empty macro in a dozen set-ups of the silent replay, puts the result next to what the real game did, and writes ONE text file (name ends in _probe.txt) next to your recordings. It only reads the game and changes no number by itself (the one thing that can, a set-up that reproduced a real death, has its own setting below). OFF: nothing is recorded and no file is written.",
+			"description": "ON (default): while Replay plays your macro, the mod writes down what the game's collision code holds around the player (a few dozen ticks around your first click, and the last ticks before a death). When Analyze finishes it replays the macro and an empty macro in a dozen set-ups of the silent replay, puts the result next to what the real game did, and writes ONE text file (name ends in _probe.txt) next to your recordings. When the baseline was refused although the real playback finished the level (0.4.10), the file also lays the macro in every set-up next to that playback, tick by tick, and says where they first differ. It only reads the game and changes no number by itself (the one thing that can, a set-up that reproduced a real death or equals the real playback, has its own setting below). OFF: nothing is recorded and no file is written.",
 			"default": true
 		},
 		"silent-use-adopted": {
 			"type": "bool",
 			"name": "Use the silent set-up that matched the real game",
-			"description": "ON (default): when the probe finds a set-up of the silent replay that dies at the same tick and on the same object as a REAL playback of your macro did (and the set-up Analyze used did not), that set-up is remembered for this level and used from the next analysis on; every result says so in its set-up text. The baseline check still has the last word. OFF: the probe never changes the set-up, and a set-up it remembered earlier is not used.",
+			"description": "ON (default): when the probe finds a set-up of the silent replay that dies at the same tick and on the same object as a REAL playback of your macro did (and the set-up Analyze used did not), or (0.4.10) that equals a real playback that finished the level at every tick up to 60 ticks after the first difference (and the set-up Analyze used does not), that set-up is remembered for this level and used from the next analysis on; every result says so in its set-up text. The baseline check still has the last word. OFF: the probe never changes the set-up, and a set-up it remembered earlier is not used.",
 			"default": true
+		},
+		"probe-focus-tick": {
+			"type": "int",
+			"name": "Probe: also record around tick",
+			"description": "0 (default): off. A tick number: while Replay plays your macro, the probe file also gets the state of the game in the 5 ticks before and the 6 ticks after that tick, with more objects per tick (up to 24). Use it for the tick at which the silent replay first differed from the real playback (the Geode log and the _probe.txt of a refused analysis say which tick that is). With 0, the Replay that follows a refused analysis records around that tick by itself. Only does anything while \"Probe: compare the silent replay with the real game\" is on.",
+			"default": 0,
+			"min": 0,
+			"max": 1000000
 		},
 		"title-keys": {
 			"type": "title",

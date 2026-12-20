@@ -1,28 +1,7 @@
-# ⚠️ Disclaimer
+# GDFWR - Frame Window Recorder (Geode mod)
 
-> *"I WANT YOU TO SWARM ALL AGENTS TO BUILD A SLOP MOD—NO MISTAKES!"* — Me, to an AI, right before everything broke.
-
-**Full transparency:** I designed this mod, and **Claude (Sonnet 5.5 Max)** wrote 100% of the code. Because of that, it currently runs on vibes and duct tape. Expect bugs, weird behavior, and a few broken features until I fix them.
-
-### 🤝 Contributing & License
-* **Open Source:** This mod is completely open source. Feel free to poke around the spaghetti code.
-* **Help Wanted:** I really appreciate everyone trying to help me fix the bugs! PRs, issues, and emotional support are all welcome. 🛠️
-* **Contact:** Got a fix or just want to roast the code? DM me on Discord: **`@irfannazri1gd`** 💬
-
-### 🎨 FAQ
-* **Q: Why does the logo look like slop?**
-  * **A:** Don't ask. Next question.
-
-FEBRUARY GOAL
-* **Super-Fast Analysis:** Massively sped up frame window calculations for instant feedback.
-* **Pinpoint Accuracy:** Fine-tuned the math to be as accurate as possible.
-* **Sub-Ticks:** Adding sub-tick precision tracking.
-* **Pathfinder:** New pathfinder integration included.
-* **Cool Panel:** Fresh, upgraded UI panel that actually looks good.
-* **FFmpeg Support:** Added native FFmpeg support for video/frame processing.
-* **Secret Measurement:** Adding a brand-new secret measurement tool.
-* **And More:** Pretty much everything else I could cram into this from my head!
-
+Target: **Geometry Dash 2.2091**, **Geode SDK 6.1.0** (as `mod.json` requires; Geode CLI 4.0.0 or newer). Language: C++23.
+Concept and specification: the owner. Specification review and this implementation: Claude.
 
 ## Build
 ```
@@ -75,6 +54,15 @@ The old risk (restoring game states with practice checkpoints) is gone: every ru
 1. **Is the silent replay the real game?** Not assumed: Analyze refuses to measure unless the unchanged macro replays identically several times AND equals a real playback of it tick by tick; the first difference is reported. Nothing is tuned to make it agree.
 2. **The state hash is `player-core-v1`, not the full game state**, and the **route signature sees player-state changes only** (no orb / pad / trigger hooks). Edge samples are therefore confirmed by runs to the end of the level, and every result says what it covers.
 3. **No fast tier yet.** Every run replays from the level start: correct, but slow on long macros. Speed has not been measured in the game.
+
+## What changed in 0.4.10 (the report: Analyze still refuses on "Wave challenge 11", now with "BASELINE_DIED ... dies at tick 781 in the silent replay"; the display-frame retry of 0.4.9 did not run)
+**Not run in Geometry Dash** (`tests/fw_adapter.sh`, 574 checks against the fake game; `tests/run_core.sh`, 915; all of `tests/run_all.sh` passes). Short version; the long one is in `changelog.md`:
+- **Known.** The log shows `BASELINE_DIED` and no "Trying again in the display frames" line: 0.4.9 retried only a baseline that did not equal the real playback, and the gate checks a death first. The display-frame mode of 0.4.9 has not been run in the real game.
+  In the files, one update() call per tick equals the real playback for ticks 0 to 672; the speed-halving mode change then shows at the start of tick 673 in the silent replay and at the start of tick 675 in the real playback (the same real frame, ticks 672 to 675), the real player is 1.2847 lower afterwards and the silent replay dies at tick 781.
+- **Not known.** Why the real change is later. The per-`update()` explanation of 0.4.9 is a guess these files neither confirm nor refute (the real change is in the third step of its frame, not the first); display-frame stepping may or may not fix this macro.
+- **Changed.** The retry now also runs on `BASELINE_DIED`. A refusal after both tries says "tried in two ways" and writes `_trace-compare-1step.csv` next to the usual files. When the real playback finished the level and the gate refuses, `_probe.txt` lays the macro in every silent set-up next to the real playback tick by tick
+  (a table, plus the state around the first difference), and adopts a set-up (1-11) that equals the real playback where the one Analyze used does not (setting `silent-use-adopted`, the gate still decides). New setting **Probe: also record around tick** (`probe-focus-tick`, 0 = off): the Replay also records the real state around that tick;
+  with 0 it uses the tick of the last refusal. Nothing is tuned, no tolerance or gate rule changed.
 
 ## What changed in 0.4.9 (the report: Analyze refuses with "at tick 667 the silent replay has ... yVel -3.594 and the real playback ... yVel -7.188", although the playback itself is fine and repeatable)
 **Not run in Geometry Dash** (tested against the fake game: `tests/fw_adapter.sh`, 511 checks; `tests/run_core.sh`, 856). Short version:

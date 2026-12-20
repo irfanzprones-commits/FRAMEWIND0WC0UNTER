@@ -65,8 +65,9 @@ struct SilentRunFacts {
 // The comparison of a silent replay with the last real playback. The text is in core/Trace.cpp; this only collects the facts.
 gdfwr::TraceReport makeTraceReport(gdfwr::GdfwrFile const& file, SilentRunFacts const& run);
 // Writes the two .csv files of a report that compared something into `dir`. Returns the files written; `error` says what failed.
+// v0.4.10: with a `tag` ("-1step") only the comparison is written, as "..._trace-compare-1step.csv" (the real playback's calls are the same in every report).
 std::vector<std::filesystem::path> writeTraceFiles(gdfwr::TraceReport const& r, std::string const& levelName, std::filesystem::path const& dir,
-                                                   std::string& error);
+                                                   std::string& error, char const* tag = "");
 // One Geode log line per line, each starting with "GDFWR-TRACE ".
 void logTraceLines(std::vector<std::string> const& lines);
 

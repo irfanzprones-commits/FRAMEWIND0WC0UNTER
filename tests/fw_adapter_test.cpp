@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sstream>
 
@@ -17,6 +18,7 @@
 #include "core/Session.hpp"
 #include "core/Trace.hpp"
 #include "game/FwAdapter.hpp"
+#include "game/FwJob.hpp"
 #include "game/Probe.hpp"
 #include "ui/Overlays.hpp"
 
@@ -45,6 +47,14 @@ struct FakeGame : PlayLayer {
     long resets = 0, stepsRun = 0;
     int shipAtTick = -1, flipAtTick = -1;   // route: the player turns into a ship / the gravity flips at these ticks
     int dualAtTick = -1;                    // route: dual mode starts at this tick and player 2 appears, as a ball
+    float framePortalX = -1.f;              // v0.4.9: a ship portal that only takes effect once the game's PER-update() bookkeeping (activeX, set at the end of every update() call) has seen the
+                                            // player at or beyond it: with one step per update() call that is the next step, in a display frame of 4 steps up to 4 steps later (Wave challenge 11)
+    float activeX = 0;
+    int updateCalls = 0;
+    int killIfShipAtTick = -1;              // v0.4.10: the player dies in the step of this tick if it is a ship by then (one step per update() call: the portal came earlier, so it is; in display frames not yet)
+    int liftUnlessRebuiltFrom = -1;         // v0.4.10: from this tick on the player is 30 units higher unless the game has rebuilt its active-object list (m_resetActiveObjects) at least once in this run:
+                                            // a quirk that only the silent set-up "active list rebuilt in every step" cures, whatever the way of stepping
+    bool listRebuilt = false;
     int clockChangeTick = -1;               // from this tick on a step moves the level clock by TWO ticks (a TPS bypass switched on mid-run)
     bool endFlag = false;                   // the game's own end-of-level flag is set when the portal is reached (instead of only the position rule)
     std::vector<std::pair<int, bool>> buttonLog;   // (world tick at the call, down)
@@ -75,7 +85,7 @@ struct FakeGame : PlayLayer {
 #ifndef GDFWR_STUB_NO_ATTEMPT_MEMBERS
         m_attempts++; level.m_attempts = level.m_attempts.value() + 1; labelShows = m_attempts;   // v0.4.6: the game counts an attempt for EVERY restart
 #endif
-        x = 0; tick = 0; lastPress = -1000;
+        x = 0; tick = 0; lastPress = -1000; activeX = 0; listRebuilt = false;
         m_damageVerified = false;                           // v0.4.5: the real game starts every run unverified
         m_gameState.m_levelTime = 0;
         m_started = true;
@@ -97,7 +107,8 @@ struct FakeGame : PlayLayer {
     void step() {
         if (!m_started) return;
         const bool seeActive = m_resetActiveObjects;
-        if (blind) m_resetActiveObjects = false;            // the game uses the flag once, as the real one does when it has rebuilt its list
+        if (blind || liftUnlessRebuiltFrom >= 0) m_resetActiveObjects = false;   // the game uses the flag once, as the real one does when it has rebuilt its list (v0.4.10: also for the lift quirk, or a set-up that
+                                                                                 // set it would leave it standing for the runs after it)
         bool shadowed = false;
         if (antiCheat && !m_damageVerified) {                // the check is not done yet: the spike is on the player and the game asks destroyPlayer about it
             antiCheatCalls++;
@@ -105,6 +116,8 @@ struct FakeGame : PlayLayer {
             G::simDestroyPlayer(this, &p1, &acSpike);        // what the destroyPlayer hook does in our own run
             shadowed = true;                                 // the real game does not go on to the hazards behind the spike in this step
         }
+        if (seeActive) listRebuilt = true;
+        if (killIfShipAtTick >= 0 && tick == killIfShipAtTick && p1.m_isShip && !shadowed) return die();   // v0.4.10
         for (auto const& o : obstacles) {
             if (o.tick != tick) continue;
             if (shadowed) continue;
@@ -114,21 +127,25 @@ struct FakeGame : PlayLayer {
         }
         x += 1; tick++; stepsRun++;
         if (tick == shipAtTick) p1.m_isShip = true;
+        if (framePortalX >= 0.f && activeX >= framePortalX) p1.m_isShip = true;   // v0.4.9: seen by the bookkeeping of an earlier update() call
         if (tick == flipAtTick) p1.m_isUpsideDown = true;
         if (tick == dualAtTick) { m_gameState.m_isDualMode = true; m_player2 = &p2; p2.m_isBall = true; p2.setPositionX(x); p2.setPositionY(20); }
         m_gameState.m_levelTime += (clockChangeTick >= 0 && tick >= clockChangeTick) ? 2.0 / 240.0 : 1.0 / 240.0;
-        p1.setPositionX(x); p1.setPositionY(float(std::min(tick - lastPress, 20))); p1.m_yVelocity = 0;
+        p1.setPositionX(x); p1.setPositionY(float(std::min(tick - lastPress, 20)) + ((framePortalX >= 0.f && p1.m_isShip) ? 50.f : 0.f) + ((liftUnlessRebuiltFrom >= 0 && tick >= liftUnlessRebuiltFrom && !listRebuilt) ? 30.f : 0.f)); p1.m_yVelocity = 0;   // (v0.4.9: the ship portal of the display-frame tests lifts the player: the run differs in its samples, not only in its route)
         if (endFlag && x >= portalX) m_levelEndAnimationStarted = true;
     }
-    void processCommands(float, bool, bool) override { G::simPre(this, tick); step(); }          // simPre: what the processCommands hook of the mod does
+    void processCommands(float, bool, bool) override { G::simPre(this, tick); step(); G::simPost(this); }   // simPre / simPost: what the processCommands hook of the mod does
     void update(float dt) override {                                                              // as the real game: round(dt * 240) steps, each through processCommands
         int n = int(std::lround(double(dt) * 240.0));
         if (stepOnTinyDt && n < 1) n = 1;
+        updateCalls++;
         for (int i = 0; i < n; i++) {
             G::simPre(this, tick);
             step();
+            G::simPost(this);
             if (G::State::get().sim.dead) break;
         }
+        activeX = x;                                                                              // v0.4.9: the bookkeeping of the game, once per update() call
     }
     GameObject* addObject(int id, float ox, float oy, GameObjectType ty) {
         auto o = std::make_unique<GameObject>();
@@ -378,6 +395,220 @@ static void testAnInexactStepIsInvalidAndSaysWhy() {
     auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
     CHECK(rep.end == F::Termination::Invalid && rep.invalidTick >= 29 && rep.invalidWhy.find("240 TPS") != std::string::npos);
     CHECK(!r.sim.lastFullRun().died);
+}
+// v0.4.9: the display-frame mode. A ship portal takes effect at the first step AFTER the game's per-update() bookkeeping has seen the player past it: one step later with one step per
+// update() call, up to a whole frame later in frames of 4 (the real game at 60 FPS). The silent replay must show both, and must say which one it used.
+static void useUpdateStepping(Rig& r) {
+    r.sim.environment();
+    auto& S = G::State::get();
+    S.stepMode = G::StepMode::Update;                       // the fake game steps through update() and moves the clock itself; the display-frame mode needs exactly that
+    S.stepOwnClock = true;
+    r.game.updateCalls = 0;                                 // (the start-up probe stepped the game too)
+}
+static std::vector<int> shipTicks(F::TrialReport const& rep) {
+    std::vector<int> v;
+    for (auto const& e : rep.route) if (e.kind == F::RouteKind::Mode && e.value == 1 && e.tick >= 0) v.push_back(e.tick);
+    return v;
+}
+static void testDisplayFrameSteppingSeesThePerFrameBookkeepingOfTheRealGame() {
+    auto& S = G::State::get();
+    auto in = macro({{5, 1}, {9, 0}});
+    int singleShip = -1, framedShip = -1;
+    {   // one step per update() call (what 0.4.8 always did)
+        Rig r; r.game.framePortalX = 100.f;
+        useUpdateStepping(r);
+        S.frameShape.clear(); S.frameDefault = 1; r.sim.useFrameShape(false);
+        CHECK(!r.sim.framed());
+        auto rep = run(r.sim, in, full(), 1);
+        CHECK(rep.end == F::Termination::LevelEnd && rep.endTick == 999);
+        auto ships = shipTicks(rep);
+        CHECK_EQ(ships.size(), size_t(1));
+        if (!ships.empty()) singleShip = ships[0];
+        CHECK_EQ(r.game.updateCalls, 1000);
+    }
+    {   // frames of 3, then 4 (the real playback's shape)
+        Rig r; r.game.framePortalX = 100.f;
+        useUpdateStepping(r);
+        S.frameShape.assign(2, 3); S.frameShape[1] = 4; S.frameShape.insert(S.frameShape.end(), 300, 4); S.frameDefault = 4;
+        CHECK(r.sim.canFrame());
+        r.sim.useFrameShape(true);
+        CHECK(r.sim.framed());
+        auto rep = run(r.sim, in, full(), 1);
+        // the game tests the end after the LAST step of a frame: the player is at the portal after tick 999, the frame [999, 1002] ends at tick 1002
+        CHECK(rep.end == F::Termination::LevelEnd && rep.endVia == "end portal" && rep.endTick == 1002);
+        CHECK_EQ(rep.samples.size(), size_t(1003));
+        CHECK_EQ(rep.hashes.size(), size_t(1003));
+        CHECK_EQ(rep.physHashes.size(), size_t(1003));
+        for (int t : {0, 1, 5, 6, 100, 999}) CHECK_EQ(rep.samples[size_t(t)].x1, float(t));          // the state at the START of tick t, as in the single-step run
+        CHECK_EQ(rep.samples[5].y1, 20.f);                                                          // before the inputs of tick 5
+        CHECK_EQ(rep.samples[6].y1, 1.f);
+        CHECK(r.game.buttonLog.size() == 2 && r.game.buttonLog[0] == std::make_pair(5, true) && r.game.buttonLog[1] == std::make_pair(9, false));   // the inputs came from inside the loop, once each
+        auto ships = shipTicks(rep);
+        CHECK_EQ(ships.size(), size_t(1));
+        if (!ships.empty()) framedShip = ships[0];
+        CHECK_EQ(r.game.updateCalls, 251);                                                          // one frame of 3 ticks and 250 of 4: ticks 0 to 1002, far fewer calls than ticks
+        CHECK(r.sim.lastFullRun().setup.find("display-frame stepping: 4 ticks per update() call") != std::string::npos);
+        CHECK(!S.feed.on);                                                                          // the feed is switched off when the run is over
+    }
+    // the portal at x = 100: one step after the player reached it with one step per update() call; at the next frame start in frames (frames start at ticks 3, 7, ..., 99, 103: tick 103)
+    CHECK_EQ(singleShip, 100);
+    CHECK_EQ(framedShip, 103);
+    CHECK(framedShip > singleShip);                                                                 // the same level, two frame structures, two different runs: the gate has to tell them apart
+    S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+}
+static void testDisplayFrameSteppingKeepsDeathsInputsAndSlicing() {
+    auto& S = G::State::get();
+    S.frameShape.assign(2, 3); S.frameShape[1] = 4; S.frameShape.insert(S.frameShape.end(), 300, 4); S.frameDefault = 4;
+    auto in = macro({{165, 1}, {180, 0}});
+    for (int slice : {0, 20}) {                                                                     // the run may be cut into slices: the report must not change
+        Rig r; r.game.obstacles = {{230, 161, 170}};
+        useUpdateStepping(r);
+        r.sim.useFrameShape(true);
+        r.sim.setSliceTicks(slice);
+        auto pass = run(r.sim, in, full(), 1);
+        CHECK(pass.end == F::Termination::LevelEnd);
+        auto early = run(r.sim, macro({{150, 1}, {180, 0}}), full(), 2);                            // pressed too early: dies at the obstacle, in tick 230
+        CHECK(early.end == F::Termination::Died && early.deathTick == 230);
+        CHECK_EQ(early.samples.size(), size_t(231));                                                // the ticks up to the death, and none after it
+        // not a single tick after the death is read although the frame went on
+        CHECK(!G::State::get().feed.on);
+    }
+    S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+}
+static void testDisplayFrameSteppingIsOnlyUsedWhereItCanBe() {
+    auto& S = G::State::get();
+    Rig r;
+    r.sim.environment();
+    S.stepMode = G::StepMode::Update; S.stepOwnClock = true;
+    S.frameShape.clear();
+    r.sim.useFrameShape(true);
+    CHECK(!r.sim.canFrame() && !r.sim.framed());                                                    // no shape: nothing to copy
+    S.frameShape.assign(10, 4); S.frameDefault = 4;
+    S.stepMode = G::StepMode::Direct;
+    CHECK(!r.sim.canFrame());                                                                       // processCommands() stepping has no frames
+    S.stepMode = G::StepMode::Update; S.stepOwnClock = false;
+    CHECK(!r.sim.canFrame());                                                                       // a game whose update() does not move the level clock cannot be read tick by tick
+    S.stepOwnClock = true;
+    CHECK(r.sim.canFrame() && r.sim.framed());
+    r.sim.useFrameShape(false);
+    CHECK(!r.sim.framed() && !S.frameMode);
+    S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+}
+static void testEngineBaselineInDisplayFramesGivesTheSameWindowsOnAFrameIndependentGame() {
+    auto& S = G::State::get();
+    S.frameShape.assign(2, 3); S.frameShape[1] = 4; S.frameShape.insert(S.frameShape.end(), 300, 4); S.frameDefault = 4;
+    auto in = macro({{165, 1}, {180, 0}});
+    F::WindowRecord single, framed;
+    for (int pass = 0; pass < 2; pass++) {
+        Rig r; r.game.obstacles = {{230, 161, 170}};
+        useUpdateStepping(r);
+        r.sim.useFrameShape(pass == 1);
+        F::EngineOptions o; o.canaryEvery = 25;
+        F::ResultHeader h; h.macroHash = 5;
+        F::Engine e(r.sim, in, o, h);
+        e.run();
+        auto const& res = e.result();
+        CHECK(res.complete && e.baseline() != nullptr && e.baseline()->endTick == (pass == 1 ? 1002 : 999));   // in frames the end is seen at the end of the frame
+        CHECK_EQ(res.records.size(), size_t(2));
+        CHECK(!res.records.empty() && (res.records[0].effective == F::IntervalSet::fromPieces({{-4, 5}})));   // the toy game does not care how the steps are grouped: the window is the same
+        CHECK((res.header.setup.find("display-frame stepping") != std::string::npos) == (pass == 1));
+        if (!res.records.empty()) (pass == 0 ? single : framed) = res.records[0];
+    }
+    CHECK(single.effective == framed.effective);
+    S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+}
+// v0.4.9: the analysis job. The real playback ran in frames of 4; one update() call per tick gives another run (the portal comes 3 ticks early); the job notices that the baseline does not
+// equal the real playback, tries it again in the display frames of the real playback, and then the baseline equals it. With the setting off it refuses, as 0.4.8 did.
+static std::filesystem::path scratchDir(char const* name);
+static GdfwrFile jobFile(int endTick) {
+    GdfwrFile f;
+    f.header.rec = RecStatus::Completed; f.header.verify = VerifyStatus::Verified; f.header.modVersion = "test";
+    f.level.levelId = 4242; f.level.name = "Fake"; f.level.dataHash = 777; f.level.endTick = endTick;
+    Segment sg; sg.id = 0; sg.endTick = endTick; sg.endReason = EndReason::Completion;
+    f.macro.segments.push_back(sg);
+    for (auto a : std::vector<std::array<int, 3>>{{5, 0, 1}, {9, 0, 0}}) {
+        Event e; e.seq = uint32_t(f.macro.events.size()); e.tick = e.editedTick = a[0]; e.player = uint8_t(a[1]);
+        e.type = a[2] ? EventType::Press : EventType::Release; e.source = "keyboard";
+        f.macro.events.push_back(e);
+    }
+    f.macro.finalRun.exists = true;
+    f.macro.finalRun.spans.push_back({0, 0, endTick});
+    f.macro.macroHash = computeMacroHash(f.macro);
+    return f;
+}
+static void testTheJobTriesDisplayFramesWhenOneStepPerCallDoesNotEqualTheRealPlayback() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_frames_job_test");
+    geode::Mod::stubStrings()["silent-step-mode"] = "update";
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    const auto file = jobFile(1100);
+    // the "real playback": the fake game run in frames of 3, then 4, recorded the way the hook records a real one (one call per tick, isLastTick on the last call of a frame)
+    std::vector<uint8_t> shape(1, 3); shape.insert(shape.end(), 300, 4);
+    RealTrace real;
+    {
+        Rig r; r.game.framePortalX = 100.f;
+        useUpdateStepping(r);
+        S.frameShape = shape; S.frameDefault = 4;
+        r.sim.useFrameShape(true);
+        auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+        CHECK(rep.end == F::Termination::LevelEnd);
+        real.begin(file.macro.macroHash, file.level.levelId, file.level.name, 2);
+        size_t g = 0; int left = shape[0];
+        for (int t = 0; t <= rep.endTick; t++) {
+            const bool last = --left == 0;
+            int idx = real.beginCall(t, double(t), 1.f / 240.f, 1.f, last ? TraceFlag::LastTick : uint8_t(0), rep.samples[size_t(t)]);
+            real.endCall(idx, double(t));
+            if (last && g + 1 < shape.size()) left = shape[++g];
+        }
+        real.finish(TraceEnd::Completed);
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    // the same level and macro, analysed by the job: 0.4.8's way (setting off) refuses, the default (auto) tries the frames and measures
+    for (std::string mode : {"off", "auto", "always"}) {
+        geode::Mod::stubStrings()["silent-frame-shape"] = mode;
+        FakeGame game; game.framePortalX = 100.f;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = real;
+        G::FwSettings st = G::readFwSettings();
+        CHECK(st.frameShape == mode);
+        st.minSliceMs = 1000.0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            for (int i = 0; i < 100000 && !job.pump(1000.0); i++) {}
+            CHECK(job.finished());
+            if (mode == "off") {
+                CHECK(job.nothingMeasured() && job.code() != "x");
+                CHECK(job.message().find("silent replay") != std::string::npos);
+                CHECK(job.message().find("tried in two ways") == std::string::npos);
+            } else {
+                CHECK(!job.nothingMeasured());
+                bool proof = false, framesLine = false;
+                for (auto const& l : job.proofLines()) { if (l.find("equal to the real playback") != std::string::npos || l.find("equal the real playback") != std::string::npos) proof = true; if (l.find("display frames of the real playback") != std::string::npos) framesLine = true; }
+                CHECK(proof);
+                CHECK(framesLine == (mode == "auto"));                                              // only the retry says it was needed
+                CHECK(job.fileRef().fw && job.fileRef().fw->header.setup.find("display-frame stepping") != std::string::npos);
+            }
+        }
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    // no real playback of this macro: nothing to copy, nothing is tried
+    {
+        geode::Mod::stubStrings()["silent-frame-shape"] = "auto";
+        FakeGame game; game.framePortalX = 100.f;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct;
+        S.trace = RealTrace{};
+        G::FwSettings st = G::readFwSettings();
+        G::FwAnalysisJob job(&game, file, st);
+        CHECK(S.frameShape.empty());
+        S.sim.end();
+    }
+    geode::Mod::stubStrings()["silent-step-mode"] = "auto";
+    geode::Mod::stubStrings()["silent-frame-shape"] = "";
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    S.trace = RealTrace{};
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
 }
 static void testEngineMeasuresAWindowThroughTheRealAdapter() {
     Rig r;
@@ -994,9 +1225,13 @@ static void testTheGameLockAppliesAnAdoptedSetUpAndTheSetUpTextSaysSo() {
 static void testProbeVariantTable() {
     CHECK(std::string(G::probeVariantName(0)).find("as set") == 0);
     for (int i = 0; i < G::kProbeVariantCount; i++) CHECK(std::string(G::probeVariantName(i)) != "?");
-    CHECK(std::string(G::probeVariantName(G::kProbeVariantCount)) == "?");
+    // v0.4.10: 14 and 15 (the display frames of the real playback) exist only in the comparison with a real playback that finished the level
+    for (int i = G::kProbeVariantCount; i < gdfwr::kProbeTraceVariantCount; i++) CHECK(std::string(G::probeVariantName(i)) != "?");
+    CHECK(std::string(G::probeVariantName(gdfwr::kProbeTraceVariantCount)) == "?");
+    CHECK(!G::probeVariantAdoptable(14) && !G::probeVariantAdoptable(15));
     G::SilentCfg base;
-    CHECK(G::probeVariantCfg(0, base) == base && G::probeVariantCfg(12, base) == base && G::probeVariantCfg(13, base) == base);
+    CHECK(G::probeVariantCfg(0, base) == base && G::probeVariantCfg(12, base) == base && G::probeVariantCfg(13, base) == base && G::probeVariantCfg(14, base) == base);
+    CHECK(G::probeVariantCfg(15, base).rebuildSections && G::probeVariantCfg(15, base).resetActive && G::probeVariantCfg(15, base).visEachTick);
     for (int i = 1; i <= 11; i++) CHECK(!(G::probeVariantCfg(i, base) == base));            // every adoptable variant changes something
     CHECK(G::probeVariantCfg(2, base).practiceOff == !base.practiceOff && G::probeVariantCfg(1, base).actionClock == !base.actionClock);
     CHECK(G::probeVariantCfg(8, base).warmup == 4 && G::probeVariantCfg(9, base).warmup == 64);
@@ -1006,6 +1241,254 @@ static void testProbeVariantTable() {
     G::SilentCfg mine; mine.syncHold = true;
     CHECK(G::probeVariantCfg(5, mine).syncHold && G::probeVariantCfg(5, mine).rebuildSections);
     for (int i = 0; i < G::kProbeVariantCount; i++) CHECK_EQ(G::probeVariantAdoptable(i), i >= 1 && i <= 11);
+}
+
+// ---- v0.4.10: the real playback FINISHED the level, and the silent replay of the first try does not follow it -------------------------------------------------------------------
+// The fake game run in the display frames of `shape` (with the quirks `quirks` gives it) and recorded the way the hook records a real playback of `file`: one call per tick, isLastTick on the
+// last call of a frame. The macro is the one of jobFile().
+static RealTrace recordRealPlayback(GdfwrFile const& file, std::vector<uint8_t> const& shape, std::function<void(FakeGame&)> const& quirks) {
+    auto& S = G::State::get();
+    RealTrace real;
+    Rig r;
+    quirks(r.game);
+    useUpdateStepping(r);
+    S.frameShape = shape; S.frameDefault = 4;
+    r.sim.useFrameShape(true);
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+    CHECK(rep.end == F::Termination::LevelEnd);
+    real.begin(file.macro.macroHash, file.level.levelId, file.level.name, 2);
+    size_t g = 0; int left = shape[0];
+    for (int t = 0; t <= rep.endTick; t++) {
+        const bool last = --left == 0;
+        int idx = real.beginCall(t, double(t), 1.f / 240.f, 1.f, last ? TraceFlag::LastTick : uint8_t(0), rep.samples[size_t(t)]);
+        real.endCall(idx, double(t));
+        if (last && g + 1 < shape.size()) left = shape[++g];
+    }
+    real.finish(TraceEnd::Completed);
+    S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    return real;
+}
+static std::vector<uint8_t> frameShape34() { std::vector<uint8_t> s(1, 3); s.insert(s.end(), 300, 4); return s; }
+static void pumpJob(G::FwAnalysisJob& job) { for (int i = 0; i < 100000 && !job.pump(1000.0); i++) {} }
+
+// 0.4.9 retried only a baseline that did not EQUAL the real playback (BASELINE_ORIGINAL_MISMATCH). The real game of 2026-12-19 refused with BASELINE_DIED (the silent replay died at tick 781 where the real
+// playback did not), so the display frames were never tried. Here: one update() call per tick brings the ship portal 3 ticks early and the ship dies on a trap at tick 101; in the display frames of the
+// real playback it is not a ship yet and nothing happens.
+static void testTheJobTriesDisplayFramesWhenTheFirstTryDiesAndSaysSoWhenBothWaysFail() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_frames_job_test_b");
+    geode::Mod::stubStrings()["silent-step-mode"] = "update";
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    const auto file = jobFile(1100);
+    const auto shape = frameShape34();
+    const RealTrace real = recordRealPlayback(file, shape, [](FakeGame& g) { g.framePortalX = 100.f; g.killIfShipAtTick = 101; });
+    CHECK(real.end == TraceEnd::Completed);
+    for (std::string mode : {"off", "auto", "always"}) {
+        geode::Mod::stubStrings()["silent-frame-shape"] = mode;
+        FakeGame game; game.framePortalX = 100.f; game.killIfShipAtTick = 101;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = real;
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 1000.0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            pumpJob(job);
+            CHECK(job.finished());
+            if (mode == "off") {                                                                           // the death of the first try is the end of it, as in 0.4.8 and 0.4.9
+                CHECK(job.nothingMeasured());
+                CHECK(has(job.message(), "dies at tick 101") && !has(job.message(), "tried in two ways"));
+            } else {
+                CHECK(!job.nothingMeasured());
+                bool framesLine = false;
+                for (auto const& l : job.proofLines()) if (has(l, "display frames of the real playback")) framesLine = true;
+                CHECK(framesLine == (mode == "auto"));                                                       // only the retry says it was needed
+            }
+        }
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    // neither way follows the real playback (it had no ship portal at all): one update() call per tick dies at tick 101, the display frames do not die but the ship lifts the player from tick 104 on
+    {
+        const RealTrace plain = recordRealPlayback(file, shape, [](FakeGame&) {});
+        geode::Mod::stubStrings()["silent-frame-shape"] = "auto";
+        FakeGame game; game.framePortalX = 100.f; game.killIfShipAtTick = 101;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = plain;
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 1000.0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            pumpJob(job);
+            CHECK(job.finished() && job.nothingMeasured());
+            CHECK(has(job.message(), "tried in two ways and neither follows the real playback"));
+            CHECK(has(job.message(), "One update() call per tick: The unchanged macro dies at tick 101"));
+            CHECK(has(job.message(), "In the display frames of the real playback: "));
+            bool first = false;
+            for (auto const& l : job.report().result) if (l.rfind("With one update() call per tick: ", 0) == 0) first = true;
+            CHECK(job.haveReport() && first);
+            int cmp = 0, cmpFirst = 0, playback = 0;                                                         // the numbers of both tries are written: the first one's comparison next to the second one's
+            for (auto const& e : std::filesystem::directory_iterator("gdfwr")) {
+                const std::string n = e.path().filename().string();
+                if (has(n, "_trace-compare-1step.csv")) cmpFirst++;
+                else if (has(n, "_trace-compare.csv")) cmp++;
+                else if (has(n, "_trace-real-playback.csv")) playback++;
+            }
+            CHECK(cmp == 1 && cmpFirst == 1 && playback == 1);
+        }
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    geode::Mod::stubStrings()["silent-step-mode"] = "auto";
+    geode::Mod::stubStrings()["silent-frame-shape"] = "";
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    S.trace = RealTrace{};
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+// Both ways of the job fail against a real playback that finished the level, so the probe lays the macro in every set-up next to it, tick by tick. In this game only a rebuilt active-object list (from tick
+// 150 on the player is higher without one) follows the real playback; the probe finds that, saves it for the level, and the next analysis of the macro uses it.
+static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_trace_probe_test");
+    G::probeSetAdopted(4242, 0);
+    S.probe.autoFocus = -1;
+    geode::Mod::stubStrings()["silent-step-mode"] = "update";
+    geode::Mod::stubStrings()["silent-frame-shape"] = "auto";
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    geode::Mod::stubBools()["silent-use-adopted"] = true;
+    const auto file = jobFile(1100);
+    const RealTrace real = recordRealPlayback(file, frameShape34(), [](FakeGame&) {});            // the real game always sees its active objects
+    CHECK(real.end == TraceEnd::Completed);
+    std::string text;
+    {
+        FakeGame game; game.liftUnlessRebuiltFrom = 150; game.level.m_levelID = 4242;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = real;
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 1000.0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            pumpJob(job);
+            CHECK(job.finished() && job.nothingMeasured());
+            CHECK(has(job.message(), "tried in two ways and neither follows the real playback"));
+            CHECK_EQ(S.probe.autoFocus, 150);                                                          // where the silent replay first differed: the next recording of the real playback looks there
+            CHECK(!job.probeFileName().empty());
+            if (!job.probeFileName().empty()) text = slurp(std::filesystem::path("gdfwr") / job.probeFileName());
+            bool adopted = false, firstDiff = false, equalLine = false;
+            for (auto const& l : job.probeLines()) {
+                if (has(l, "equals the real playback at every tick up to 210, the set-up Analyze used does not. It is now used")) adopted = true;
+                if (has(l, "first differs at tick 150 (y 50.0000 (real 20.0000))")) firstDiff = true;
+                if (has(l, "Equal to the real playback at every tick up to 210: [6] the active-object list rebuilt in every step; [11] ")) equalLine = true;
+            }
+            CHECK(adopted && firstDiff && equalLine);
+        }
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    CHECK(has(text, "== The silent replay against the real playback, tick by tick =="));
+    CHECK(has(text, "[0] as set (what Analyze uses)\n    first difference at tick 150: y 50.0000 (real 20.0000)"));
+    CHECK(has(text, "Its display frames: 4 ticks per frame ("));
+    CHECK(has(text, "[1] game action clock advanced one tick per tick\n    first difference at tick 150"));
+    CHECK(has(text, "[6] the active-object list rebuilt in every step\n    no difference at any of the 211 compared ticks  -> EQUAL to the real playback at every tick up to 210"));
+    CHECK(has(text, "[11] sections rebuilt + active list rebuilt + visibility updated\n    no difference at any of the 211 compared ticks"));
+    CHECK(has(text, "(measurement only)\n    first difference at tick 150"));                                        // [14] the display frames alone: the same difference
+    CHECK(has(text, "[15] display frames of the real playback + sections / active list / visibility  (measurement only)\n    no difference at any of the 211 compared ticks"));
+    CHECK(has(text, "ADOPTED: set-up [6] \"the active-object list rebuilt in every step\" equals the real playback at every tick up to 210 and the set-up Analyze used does not."));
+    CHECK(!has(text, "Nothing adopted"));
+    CHECK(has(text, "---- SILENT replay, one update() call per tick, around tick 150 (the first difference from the real playback) ----"));
+    CHECK(has(text, "T145 SILENT") && has(text, "T156 SILENT") && !has(text, "T157 SILENT"));
+    CHECK(has(text, "---- SILENT replay, display frames of the real playback: the state at the START of each frame, around tick 150 (the first difference of that run) ----"));
+    CHECK(has(text, "T143 SILENT-F") && has(text, "T155 SILENT-F") && !has(text, "T159 SILENT-F"));               // the frames that start at 3 + 4k and hold ticks 145..156
+    CHECK(has(text, "The real playback was NOT recorded around those ticks."));                                  // this test recorded nothing of the real playback
+    CHECK_EQ(G::probeAdoptedFor(4242), 6);                                                                        // saved for this level
+    // the next analysis of this macro in this game: the adopted set-up is applied by the game lock, and the baseline equals the real playback
+    {
+        FakeGame game; game.liftUnlessRebuiltFrom = 150; game.level.m_levelID = 4242;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = real;
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 1000.0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            pumpJob(job);
+            CHECK(job.finished() && !job.nothingMeasured());
+            CHECK(job.fileRef().fw && job.fileRef().fw->header.setup.find("ADOPTED silent set-up 6") != std::string::npos);
+        }
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    G::probeSetAdopted(4242, 0);
+    S.probe.autoFocus = -1;
+    geode::Mod::stubStrings()["silent-step-mode"] = "auto";
+    geode::Mod::stubStrings()["silent-frame-shape"] = "";
+    S.trace = RealTrace{};
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
+// the "  o id=" lines of the dump of `tick` in the text of the real recorder (-1: that tick is not in the text)
+static int objectLinesOf(std::string const& text, int tick) {
+    const std::string head = "T" + std::to_string(tick) + " REAL";
+    const size_t a = text.find(head);
+    if (a == std::string::npos) return -1;
+    const size_t b = text.find("\nT", a + 1);
+    const std::string block = text.substr(a, b == std::string::npos ? std::string::npos : b - a);
+    int n = 0;
+    for (size_t p = block.find("\n  o id="); p != std::string::npos; p = block.find("\n  o id=", p + 1)) n++;
+    return n;
+}
+static void testTheRealRecorderTakesASecondWindowAroundOneTick() {
+    auto& S = G::State::get();
+    FakeGame g;
+    for (int i = 0; i < 30; i++) g.addObject(8, 20.f + float(i), 22.f, GameObjectType::Hazard);   // 30 hazards near the player
+    GdfwrFile doc; doc.level.levelId = 77;
+    S.probe.reset(); S.probe.autoFocus = -1;
+    S.file = doc;
+    gdfwr::Event ev; ev.editedTick = 100;
+    S.replay.events = {ev};
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    geode::Mod::stubInts()["probe-focus-tick"] = 0;
+    G::probeRealArm();                                                                           // no second window unless one is asked for
+    CHECK(S.probe.armed && S.probe.focus == -1 && S.probe.from == 96 && S.probe.to == 145);
+    CHECK(!has(S.probe.text, "Second window"));
+    geode::Mod::stubInts()["probe-focus-tick"] = 400;                                            // the setting
+    G::probeRealArm();
+    CHECK(S.probe.armed && S.probe.focus == 400 && S.probe.ffrom == 395 && S.probe.fto == 406);
+    CHECK(has(S.probe.text, "Second window (focus) of ticks 395 to 406 around tick 400 (setting \"Probe: also record around tick\"), with up to 24 objects per tick."));
+    for (int t = 0; t < 450; t++) G::probeRealTick(&g, t, false, true);
+    std::string const& T = S.probe.text;
+    CHECK(!has(T, "T95 REAL") && has(T, "T96 REAL") && has(T, "T145 REAL") && !has(T, "T146 REAL"));      // the normal window as before
+    CHECK(!has(T, "T394 REAL") && has(T, "T395 REAL") && has(T, "T406 REAL") && !has(T, "T407 REAL"));    // and the second one
+    CHECK(!has(T, "T300 REAL"));                                                                  // in neither: not in the text (the ring keeps the last ticks only)
+    size_t marks = 0;
+    for (size_t p = T.find("---- focus window: ticks 395 to 406 around tick 400 ----"); p != std::string::npos; p = T.find("---- focus window: ticks 395 to 406 around tick 400 ----", p + 1)) marks++;
+    CHECK_EQ(marks, size_t(1));                                                                   // said once, before the first tick of the window
+    CHECK(T.find("---- focus window") < T.find("T395 REAL"));
+    CHECK_EQ(objectLinesOf(T, 100), 14);                                                          // the normal window lists up to 14 objects ...
+    CHECK_EQ(objectLinesOf(T, 400), 24);                                                          // ... the second one up to 24
+    // the tick at which the silent replay first differed in the last refused analysis is used when the setting is 0, and the setting wins over it
+    geode::Mod::stubInts()["probe-focus-tick"] = 0;
+    S.probe.autoFocus = 650;
+    G::probeRealArm();
+    CHECK(S.probe.focus == 650 && S.probe.ffrom == 645 && S.probe.fto == 656);
+    CHECK(has(S.probe.text, "Second window (focus) of ticks 645 to 656 around tick 650 (the tick at which the silent replay first differed from the real playback in the last refused analysis)"));
+    geode::Mod::stubInts()["probe-focus-tick"] = 400;
+    G::probeRealArm();
+    CHECK_EQ(S.probe.focus, 400);
+    geode::Mod::stubInts()["probe-focus-tick"] = 3;                                               // near the start the window does not go below tick 0
+    G::probeRealArm();
+    CHECK(S.probe.focus == 3 && S.probe.ffrom == 0 && S.probe.fto == 9);
+    // a probe that is switched off records nothing, focus or not
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    G::probeRealArm();
+    CHECK(!S.probe.armed && S.probe.focus == -1 && S.probe.text.empty());
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    geode::Mod::stubInts()["probe-focus-tick"] = 0;
+    S.probe.autoFocus = -1;
+    S.probe.reset();
+    S.replay.events.clear();
+    S.file.reset();
 }
 
 // ---- v0.4.5: the anti-cheat spike ---------------------------------------------------------------------------------------------------------
@@ -1135,6 +1618,11 @@ int main() {
     testSlicingGivesTheSameReport();
     testAnAbandonedRunLeavesNothingBehind();
     testAnInexactStepIsInvalidAndSaysWhy();
+    testDisplayFrameSteppingSeesThePerFrameBookkeepingOfTheRealGame();
+    testDisplayFrameSteppingKeepsDeathsInputsAndSlicing();
+    testDisplayFrameSteppingIsOnlyUsedWhereItCanBe();
+    testEngineBaselineInDisplayFramesGivesTheSameWindowsOnAFrameIndependentGame();
+    testTheJobTriesDisplayFramesWhenOneStepPerCallDoesNotEqualTheRealPlayback();
     testEngineMeasuresAWindowThroughTheRealAdapter();
     testConfirmationProtectsAgainstAHashThatMissesState();
     testAnUnchangedPrefixGivesTheSameReportWithOrWithoutTheHint();
@@ -1150,6 +1638,9 @@ int main() {
     testSimulatedRestartsAndTheFinalRestartAreNotAttempts();
     testTheGameLockAppliesAnAdoptedSetUpAndTheSetUpTextSaysSo();
     testProbeVariantTable();
+    testTheJobTriesDisplayFramesWhenTheFirstTryDiesAndSaysSoWhenBothWaysFail();
+    testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt();
+    testTheRealRecorderTakesASecondWindowAroundOneTick();
     testTheAntiCheatCheckIsMarkedAsPassedAndNoHazardStaysHidden();
     testTheAntiCheatKnobIsReadFromTheSettingAndNamedInTheSetUp();
     testForeignButtonChangesAreDroppedWhileTheGameIsOurs();
