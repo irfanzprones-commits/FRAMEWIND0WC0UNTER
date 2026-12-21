@@ -25,4 +25,11 @@ for f in src/game/Bridge.cpp src/game/Jobs.cpp; do
   ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
       -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_ATTEMPT_MEMBERS "$f" || exit 1
 done
+# v0.4.11: the list of the loaded mods and their hooks (probeModsText) is optional as well, alone and together with the probe members
+for f in src/game/Probe.cpp src/game/FwJob.cpp; do
+  ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+      -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_MODLIST_MEMBERS "$f" || exit 1
+  ${CXX:-g++} -std=c++23 -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-overloaded-virtual \
+      -Itests/syntax-stubs -Isrc -DGDFWR_VERSION="\"$VER\"" -DGDFWR_STUB_NO_MODLIST_MEMBERS -DGDFWR_STUB_NO_PROBE_MEMBERS -DGDFWR_STUB_NO_UPDATE_MEMBERS "$f" || exit 1
+done
 echo "glue syntax OK (stub API only), version $VER"

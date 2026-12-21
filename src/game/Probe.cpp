@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <string>
 #include <type_traits>
@@ -211,6 +212,40 @@ void layerFields(std::string& o, PlayLayer* pl) {
     }(pl);
 }
 
+// v0.4.11: what the game's oriented box (the OBB2D that rotated objects and the player collide with) holds. The code does not know the members of OBB2D on this SDK, so: every
+// member that exists under one of the names that are tried is written (centre, rotation, size, the four corners), and - `raw` - the numbers behind the CCNode part of the object as
+// floats ("~" = not a plain number), in which the centre, the corners, the extents and the angle show up as numbers near the object's position and size. Read only; nothing decides on it.
+template <class B>
+void obbFields(std::string& o, B* b, bool raw) {
+    if (!b) { o += " obb=null"; return; }
+    o += " obb=set";
+    if constexpr (requires { b->m_center.x; b->m_center.y; }) PR_APPEND(o, " obb.c=(%.3f,%.3f)", double(b->m_center.x), double(b->m_center.y));
+    if constexpr (requires { b->m_rotation; }) PR_APPEND(o, " obb.rot=%.3f", double(b->m_rotation));
+    if constexpr (requires { b->m_width; b->m_height; }) PR_APPEND(o, " obb.size=(%.3f,%.3f)", double(b->m_width), double(b->m_height));
+    if constexpr (requires { b->m_p1.x; b->m_p1.y; b->m_p2.x; b->m_p2.y; b->m_p3.x; b->m_p3.y; b->m_p4.x; b->m_p4.y; })
+        PR_APPEND(o, " obb.p=(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)(%.3f,%.3f)", double(b->m_p1.x), double(b->m_p1.y), double(b->m_p2.x), double(b->m_p2.y), double(b->m_p3.x), double(b->m_p3.y),
+                  double(b->m_p4.x), double(b->m_p4.y));
+    if (!raw) return;
+    if constexpr (std::is_class_v<B>) {
+        if constexpr (requires { sizeof(B); }) {
+            constexpr size_t base = sizeof(cocos2d::CCNode);
+            if constexpr (sizeof(B) > base) {
+                const size_t n = std::min<size_t>((sizeof(B) - base) / sizeof(float), 24);
+                std::string r = " obb.raw=[";
+                for (size_t i = 0; i < n; i++) {
+                    float f = 0.f;
+                    std::memcpy(&f, reinterpret_cast<unsigned char const*>(b) + base + i * sizeof(float), sizeof f);
+                    char t[32];
+                    if (std::isfinite(f) && std::fabs(f) < 1.0e6f) std::snprintf(t, sizeof t, "%s%.3f", i ? " " : "", double(f));
+                    else std::snprintf(t, sizeof t, "%s~", i ? " " : "");
+                    r += t;
+                }
+                o += r + "]";
+            }
+        }
+    }
+}
+
 // The player's own fields (its hit box and whether it is stale).
 void playerFields(std::string& o, PlayerObject* p) {
     [&](auto* g) {
@@ -220,6 +255,14 @@ void playerFields(std::string& o, PlayerObject* p) {
         PR_OPT(o, g, m_isObjectRectDirty);
         PR_OPT(o, g, m_vehicleSize);
         PR_OPT(o, g, m_playerSpeed);
+        // v0.4.11: the rotation of the player's node, its vehicle, the portal it touched last, and the oriented box (with the raw numbers)
+        if constexpr (requires { g->getRotation(); }) PR_APPEND(o, " rot=%.3f", double(g->getRotation()));
+        PR_APPEND(o, " mode=%s", gdfwr::vehicleName(vehicleCode(p)).c_str());
+        if constexpr (requires { g->m_lastActivatedPortal->m_objectID; }) {
+            if (g->m_lastActivatedPortal) PR_APPEND(o, " lastPortal=%d", int(g->m_lastActivatedPortal->m_objectID));
+            else o += " lastPortal=none";
+        }
+        if constexpr (requires { g->m_orientedBox; }) obbFields(o, g->m_orientedBox, true);
     }(p);
 }
 
@@ -231,7 +274,7 @@ int objectTypeOf(GameObject* ob) {
     return t;
 }
 
-void objectLine(std::string& o, GameObject* ob, LayerLists const& L, Grids const& G, bool killer) {
+void objectLine(std::string& o, GameObject* ob, LayerLists const& L, Grids const& G, bool killer, bool obb = false) {
     PR_APPEND(o, "  o id=%d%s", int(ob->m_objectID), killer ? " KILLER" : "");
     const int ty = objectTypeOf(ob);
     if (ty >= 0) PR_APPEND(o, " ty=%d", ty);
@@ -259,6 +302,10 @@ void objectLine(std::string& o, GameObject* ob, LayerLists const& L, Grids const
         PR_FLAG(f, g, m_hasExtendedCollision, 'X');
         PR_FLAG(f, g, m_isObjectRectDirty, 'R');
         PR_APPEND(o, " fl=%s", f.empty() ? "-" : f.c_str());
+        // v0.4.11: the rotation and scale of the object, and - for the ones that are neither plain blocks nor decoration (hazards, portals, pads, rings, triggers), `obb` - its oriented box
+        if constexpr (requires { g->getRotation(); g->getScaleX(); g->getScaleY(); })
+            PR_APPEND(o, " rot=%.3f sc=(%.3f,%.3f)", double(g->getRotation()), double(g->getScaleX()), double(g->getScaleY()));
+        if constexpr (requires { g->m_orientedBox; }) { if (obb) obbFields(o, g->m_orientedBox, true); }
     }(ob);
     // where the game keeps it
     if (L.haveHz) PR_APPEND(o, " hz=%d", listHas(L.hz, ob) ? 1 : 0);
@@ -320,8 +367,9 @@ void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, G
     for (auto const& c : cands) want.push_back(c.o);
     if (force && std::find(want.begin(), want.end(), force) == want.end()) want.push_back(force);
     Grids G = scanGrids(pl, want);
-    if (force) objectLine(out, force, L, G, true);
-    for (auto const& c : cands) if (c.o != force) objectLine(out, c.o, L, G, false);
+    if (force) objectLine(out, force, L, G, true, true);
+    // v0.4.11: in the focus window the oriented box of every object that is not a plain block or decoration is written as well (a portal is the object of interest there)
+    for (auto const& c : cands) if (c.o != force) objectLine(out, c.o, L, G, false, wide && c.ty != kTypeSolid && c.ty != kTypeDecoration);
 }
 
 }  // namespace
@@ -374,10 +422,88 @@ std::string probeMembersLine() {
         PR_HAS(g, m_isNoTouch);
         PR_HAS(g, m_isPassable);
         PR_HAS(g, m_orientedBox);
+        // v0.4.11: the members of the oriented box that the dump tries (the type is taken from the member itself: this code does not name it) and how many bytes it has behind CCNode
+        if constexpr (requires { g->m_orientedBox; }) {
+            [&](auto* b) {
+                s += " | OBB2D:";
+                PR_HAS(b, m_center);
+                PR_HAS(b, m_rotation);
+                PR_HAS(b, m_width);
+                PR_HAS(b, m_height);
+                PR_HAS(b, m_p1);
+                PR_HAS(b, m_p4);
+                if constexpr (std::is_class_v<std::remove_pointer_t<decltype(b)>>) {
+                    if constexpr (requires { sizeof(std::remove_pointer_t<decltype(b)>); })
+                        s += " bytes_behind_CCNode=" + std::to_string(long(sizeof(std::remove_pointer_t<decltype(b)>)) - long(sizeof(cocos2d::CCNode)));
+                    else s += " type_is_incomplete";
+                }
+            }(static_cast<std::remove_cvref_t<decltype(g->m_orientedBox)>>(nullptr));
+        }
     }(static_cast<GameObject*>(nullptr));
+    [&](auto* g) {
+        s += " | PlayerObject:";
+        PR_HAS(g, m_lastActivatedPortal);
+        PR_HAS_CALL(g, getRotation, getRotation());
+    }(static_cast<PlayerObject*>(nullptr));
 #undef PR_HAS
 #undef PR_HAS_CALL
     return s;
+}
+
+// v0.4.11: the mods that are loaded in this game, and the hooks of the OTHER ones on the classes that decide collision, physics and timing. A mod that changes how the game collides
+// or steps, and acts in a real playback only (or only while something is drawn), could be what the silent replay does not see. Everything is optional (`requires`): an SDK without
+// the list gives one line that says so. Nothing decides on it.
+std::string probeModsText() {
+    std::string o;
+    [&](auto* ld, auto* me) {   // generic: a member that this SDK lacks compiles to the "not available" line below, not to an error
+        if constexpr (requires { ld->getAllMods(); me->getID(); }) {
+            auto mods = ld->getAllMods();
+            const std::string self = std::string(me->getID());
+            size_t enabled = 0;
+            for (auto* m : mods) {
+                if (!m) continue;
+                if constexpr (requires { m->isEnabled(); }) { if (m->isEnabled()) enabled++; }
+            }
+            o += "Loaded mods: " + std::to_string(mods.size()) + " (" + std::to_string(enabled) + " enabled).";
+            if constexpr (requires { me->getHooks(); }) o += " The hooks of the other mods on the game's own classes (collision, physics, timing, drawing) are listed under their mod.\n";
+            else o += " (This SDK does not give the hooks of a mod: only the mods are listed.)\n";
+            auto interesting = [](std::string const& n) {
+                static char const* const keys[] = {"PlayerObject", "GameObject", "GJBaseGameLayer", "PlayLayer", "OBB2D", "CCScheduler", "CCDirector", "CCActionManager", "EffectManager",
+                                                   "CCNode::visit", "CCNode::update"};
+                for (auto const* k : keys) if (n.find(k) != std::string::npos) return true;
+                return false;
+            };
+            int total = 0;
+            for (auto* m : mods) {
+                if (!m) continue;
+                std::string line = "  " + std::string(m->getID());
+                if constexpr (requires { m->getVersion().toVString(); }) line += " " + std::string(m->getVersion().toVString());
+                else if constexpr (requires { m->getVersion().toString(); }) line += " " + std::string(m->getVersion().toString());
+                if constexpr (requires { m->isEnabled(); }) { if (!m->isEnabled()) line += " (disabled)"; }
+                if (std::string(m->getID()) == self) line += " (this mod)";
+                o += line + "\n";
+                if constexpr (requires { m->getHooks(); }) {
+                    if (std::string(m->getID()) == self) continue;
+                    int mine = 0;
+                    for (auto* h : m->getHooks()) {
+                        if (!h) continue;
+                        std::string name;
+                        if constexpr (requires { h->getDisplayName(); }) name = std::string(h->getDisplayName());
+                        else continue;
+                        if (!interesting(name)) continue;
+                        if (mine >= 25 || total >= 150) { if (mine == 25 || total == 150) o += "    (more hooks are not listed)\n"; mine++; total++; continue; }
+                        std::string st;
+                        if constexpr (requires { h->isEnabled(); }) { if (!h->isEnabled()) st = " (hook disabled)"; }
+                        o += "    hook " + name + st + "\n";
+                        mine++; total++;
+                    }
+                }
+            }
+        } else {
+            o = "(this SDK does not give the list of the loaded mods)";
+        }
+    }(Loader::get(), Mod::get());
+    return o;
 }
 
 // ---- the recorder of the REAL playback ---------------------------------------------------------------------------------------------------
@@ -413,6 +539,10 @@ void probeRealArm() {
     int focus = int(Mod::get()->getSettingValue<int64_t>("probe-focus-tick"));
     char const* why = "setting \"Probe: also record around tick\"";
     if (focus <= 0 && S.probe.autoFocus > 0) { focus = S.probe.autoFocus; why = "the tick at which the silent replay first differed from the real playback in the last refused analysis"; }
+    if (focus <= 0) {   // v0.4.11: remembered for this level (it survives a restart of the game)
+        const int saved = probeFocusFor(S.probe.levelId);
+        if (saved > 0) { focus = saved; why = "the tick at which the silent replay first differed from the real playback in a refused analysis of this level (remembered)"; }
+    }
     if (focus > 0) {
         S.probe.focus = focus;
         focusWindow(focus, S.probe.ffrom, S.probe.fto);
@@ -505,6 +635,11 @@ SilentCfg probeVariantCfg(int id, SilentCfg const& base) {
     }
     return c;
 }
+
+// v0.4.11: the tick at which the silent replay first left the real playback in a refused analysis of this level (0 = none), so that the recording of a later Replay holds what the real game
+// has there even after the game was restarted. Cleared when an analysis of the level passes the baseline.
+int probeFocusFor(int64_t levelId) { return std::max(0, Mod::get()->getSavedValue<int>("probe-focus-" + std::to_string(levelId), 0)); }
+void probeSetFocus(int64_t levelId, int tick) { Mod::get()->setSavedValue<int>("probe-focus-" + std::to_string(levelId), std::max(0, tick)); }
 
 int probeAdoptedFor(int64_t levelId) {
     if (!Mod::get()->getSettingValue<bool>("silent-use-adopted")) return 0;
@@ -901,6 +1036,7 @@ ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& in
             rep.notes.push_back("The setting \"Use the silent set-up that matched the real game\" is off: the set-up that matched was NOT saved.");
         }
     }
+    rep.modsText = probeModsText();   // v0.4.11
     rep.notes.push_back(probeMembersLine());
     rep.notes.push_back(std::string("The probe took ") + std::to_string(int(std::chrono::duration<double>(clock::now() - t0).count() * 1000.0)) + " ms and simulated " +
                         std::to_string(budgetTicks) + " ticks.");

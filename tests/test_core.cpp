@@ -1109,6 +1109,164 @@ static std::vector<Sample> ramp(int n) {
     return v;
 }
 
+// ---- v0.4.11: values that are NOT compared: the rotation of the player's sprite, the size of its hit box, its vehicle ------------------------------------
+// They decide nothing (sampleDiffers and the baseline gate ignore them); the report shows where the silent replay and the real playback differ in them, to find a cause.
+TEST(trace_diagnostic_values_are_never_compared_by_the_gate) {
+    Sample a, b;
+    a.x1 = b.x1 = 5.f; a.y1 = b.y1 = 6.f; a.vy1 = b.vy1 = 7.f;
+    b.rot1 = 48.f; b.rw1 = 99.f; b.rh1 = 77.f; b.mode1 = 4 + 8 + 16;           // everything that is diagnostic differs
+    CHECK(!sampleDiffers(a, b, kTraceEpsilon)); CHECK(!sampleDiffers(b, a, kTraceEpsilon));
+    b.y1 += 0.5f;                                                              // a compared value differs: it is the compared values that decide
+    CHECK(sampleDiffers(a, b, kTraceEpsilon));
+}
+
+TEST(trace_diagnostics_compare_and_lines) {
+    CHECK(vehicleName(0) == "cube"); CHECK(vehicleName(1) == "ship"); CHECK(vehicleName(2) == "ufo"); CHECK(vehicleName(3) == "ball"); CHECK(vehicleName(4) == "wave");
+    CHECK(vehicleName(5) == "robot"); CHECK(vehicleName(6) == "spider"); CHECK(vehicleName(7) == "swing");
+    CHECK(vehicleName(4 + 8) == "wave^"); CHECK(vehicleName(1 + 16) == "ship<"); CHECK(vehicleName(2 + 8 + 16) == "ufo^<");
+    CHECK(vehicleName(-5) == "cube"); CHECK(vehicleName(1000) == vehicleName(1000 & 31));   // a value that is no code is never an array index
+    // the game gave nothing (every value 0 on both sides): nothing is shown
+    auto sim = ramp(40);
+    auto real = seriesOf(ramp(40));
+    CHECK(!compareDiagnostics(sim, real).filled); CHECK(diagnosticLines(sim, real, 20).empty());
+    // values given and equal at every tick: three "equal" lines; no reference tick = no table
+    for (auto& s : sim) { s.rot1 = 10.f; s.rw1 = 30.f; s.rh1 = 30.f; s.mode1 = 1; }
+    for (auto& s : real.s) { s.rot1 = 10.f; s.rw1 = 30.f; s.rh1 = 30.f; s.mode1 = 1; }
+    auto eq = compareDiagnostics(sim, real);
+    CHECK(eq.filled); CHECK_EQ(eq.rot.first, -1); CHECK_EQ(eq.box.first, -1); CHECK_EQ(eq.vehicle.first, -1); CHECK_EQ(eq.rot.compared, 40); CHECK_EQ(eq.rot.count, 0);
+    CHECK(diagCompareText(eq) == "rotation equal; hit box equal; vehicle equal");
+    auto eql = diagnosticLines(sim, real, -1);
+    CHECK_EQ(eql.size(), size_t(4)); CHECK(anyLineHas(eql, "NOT compared")); CHECK(anyLineHas(eql, "rotation: equal")); CHECK(anyLineHas(eql, "hit box: equal")); CHECK(anyLineHas(eql, "vehicle: equal"));
+    CHECK(!anyLineHas(eql, "around tick"));
+    // a rotation is an angle: 359.995 and 0.004 are 0.009 degrees apart, +180 and -180 are the same; 359.5 and 0 are not
+    sim[3].rot1 = 359.995f; real.s[3].rot1 = 0.004f; sim[4].rot1 = 180.f; real.s[4].rot1 = -180.f;
+    CHECK_EQ(compareDiagnostics(sim, real).rot.first, -1);
+    sim[5].rot1 = 359.5f; real.s[5].rot1 = 0.f;
+    CHECK_EQ(compareDiagnostics(sim, real).rot.first, 5);
+    sim[5].rot1 = 10.f; real.s[5].rot1 = 10.f; sim[3].rot1 = sim[4].rot1 = real.s[3].rot1 = real.s[4].rot1 = 10.f;
+    // three different first differences
+    for (int t = 20; t < 40; t++) real.s[size_t(t)].rot1 = 55.f;               // from tick 20 on: the rotation
+    for (int t = 22; t < 24; t++) { real.s[size_t(t)].rw1 = 26.f; real.s[size_t(t)].rh1 = 26.f; }   // ticks 22 and 23: the hit box
+    real.s[25].mode1 = 4 + 8;                                                  // tick 25 only: a wave, upside down
+    auto d = compareDiagnostics(sim, real);
+    CHECK(d.filled); CHECK_EQ(d.rot.first, 20); CHECK_EQ(d.rot.count, 20); CHECK(d.rot.sim == 10.f); CHECK(d.rot.real == 55.f);
+    CHECK_EQ(d.box.first, 22); CHECK_EQ(d.box.count, 2); CHECK(d.box.sim == 30.f); CHECK(d.box.real == 26.f); CHECK(d.box.sim2 == 30.f); CHECK(d.box.real2 == 26.f);
+    CHECK_EQ(d.vehicle.first, 25); CHECK_EQ(d.vehicle.count, 1); CHECK_EQ(int(d.vehicle.sim), 1); CHECK_EQ(int(d.vehicle.real), 12);
+    auto L = diagnosticLines(sim, real, 22, 3, 2);
+    CHECK(anyLineHas(L, "rotation: FIRST DIFFERENCE at tick 20: silent 10.000, real 55.000; 20 of 40 compared ticks differ"));
+    CHECK(anyLineHas(L, "hit box: FIRST DIFFERENCE at tick 22: silent 30.00 x 30.00, real 26.00 x 26.00; 2 of 40 compared ticks differ"));
+    CHECK(anyLineHas(L, "vehicle: FIRST DIFFERENCE at tick 25: silent ship, real wave^; 1 of 40 compared ticks differ"));
+    CHECK(anyLineHas(L, "around tick 22 (rotation, hit box, vehicle):"));
+    int rows = 0, differentRows = 0;
+    for (const auto& l : L) if (l.rfind("    tick ", 0) == 0) { rows++; if (l.find("DIFFERENT") != std::string::npos) differentRows++; }
+    CHECK_EQ(rows, 6); CHECK_EQ(differentRows, 5);                             // ticks 19..24: 19 is equal, 20..24 differ (the rotation)
+    CHECK(anyLineHas(L, "tick 19: silent    10.000  30.0x30.0  ship")); CHECK(anyLineHas(L, "real    55.000  30.0x30.0  ship"));
+    // a window that starts before tick 0, a reference tick outside the run, a tick the real playback never saw
+    auto early = diagnosticLines(sim, real, 1, 8, 1);
+    int earlyRows = 0;
+    for (const auto& l : early) if (l.rfind("    tick ", 0) == 0) earlyRows++;
+    CHECK_EQ(earlyRows, 3);                                                    // ticks 0, 1, 2
+    CHECK(!anyLineHas(diagnosticLines(sim, real, 100), "around tick"));
+    real.have[30] = 0;
+    auto nodata = diagnosticLines(sim, real, 30, 0, 0);
+    CHECK(anyLineHas(nodata, "tick 30: silent")); CHECK(anyLineHas(nodata, "real: no data"));
+    CHECK_EQ(compareDiagnostics(sim, real).rot.compared, 39);
+    // the two sides are not the same length: only the ticks both have are compared
+    std::vector<Sample> shortSim(sim.begin(), sim.begin() + 25);
+    CHECK_EQ(compareDiagnostics(shortSim, real).rot.compared, 25);
+    // upTo: only the ticks 0..upTo take part
+    CHECK_EQ(compareDiagnostics(sim, real, 19).rot.first, -1); CHECK_EQ(compareDiagnostics(sim, real, 19).rot.compared, 20);
+    CHECK_EQ(compareDiagnostics(sim, real, 20).rot.first, 20); CHECK_EQ(compareDiagnostics(sim, real, -1).rot.compared, 0);
+    // the sentence of a table row (nothing when the game gave no values)
+    CHECK(diagCompareText(compareDiagnostics(sim, real)) == "rotation first differs at tick 20 (silent 10.000, real 55.000); hit box first differs at tick 22 (silent 30.00 x 30.00, real 26.00 x 26.00); "
+                                                           "vehicle first differs at tick 25 (silent ship, real wave^)");
+    CHECK(diagCompareText(compareDiagnostics(ramp(10), seriesOf(ramp(10)))).empty());
+}
+
+TEST(trace_report_and_csv_carry_the_diagnostic_values) {
+    GdfwrFile f = fileFromActions({{50, 0, 1}, {80, 0, 0}, {200, 0, 1}, {230, 0, 0}}, 400);
+    auto ev = finalRunEvents(f.macro);
+    auto sim = jumpRun(400, {50, 200}, 0);
+    auto real = jumpRun(400, {50, 200}, 3);
+    for (int t = 0; t < 400; t++) {
+        Sample& a = sim[size_t(t)]; Sample& b = real[size_t(t)];
+        a.rot1 = b.rot1 = 10.f; a.rw1 = b.rw1 = 30.f; a.rh1 = b.rh1 = 30.f; a.mode1 = b.mode1 = 1;
+        if (t >= 60) b.rot1 = 12.5f;                                           // the real sprite is rotated differently from tick 60 on
+        if (t >= 70) b.mode1 = 4;                                              // and is a wave from tick 70 on
+    }
+    RealTrace tr;
+    tr.begin(f.macro.macroHash, 4242, "Test Level", ev.size());
+    for (int t = 0; t < 400; t++) {
+        int idx = tr.beginCall(t, double(t), 1.f / 240.f, 1.f, TraceFlag::LastTick, real[size_t(t)]);
+        tr.endCall(idx, double(t) + 1.0);
+        if (t % 4 == 3) tr.noteFrame(1.f / 60.f);
+    }
+    tr.finish(TraceEnd::Completed);
+    TraceInput in;
+    in.real = &tr; in.macro = &f.macro; in.modVersion = "0.4.11";
+    in.file.levelName = "Test Level"; in.file.levelId = 4242; in.file.inputs = 4; in.file.tps = 240;
+    in.sim.samples = sim; in.sim.endTick = 399; in.sim.stepMode = "Update";
+    auto R = buildTraceReport(in);
+    CHECK(R.compared); CHECK(R.cmp.ok);
+    // the values are for the result screen and the log; the pop-up stays what it was
+    CHECK(textHas(R.result, "Values that are NOT compared")); CHECK(textHas(R.log, "Values that are NOT compared")); CHECK(!textHas(R.popup, "Values that are NOT compared"));
+    CHECK(anyLineHas(R.log, "rotation: FIRST DIFFERENCE at tick 60: silent 10.000, real 12.500; 340 of 400 compared ticks differ"));
+    CHECK(anyLineHas(R.log, "hit box: equal")); CHECK(anyLineHas(R.log, "vehicle: FIRST DIFFERENCE at tick 70: silent ship, real wave; 330 of 400 compared ticks differ"));
+    CHECK(anyLineHas(R.log, "around tick " + std::to_string(R.cmp.firstOver) + " (rotation, hit box, vehicle):"));
+    bool inDiag = false; int diagLines = 0;                                    // the long sentence of the block is wrapped at 120 like the other long sentences
+    for (const auto& l : R.result) {
+        if (l.find("Values that are NOT compared") != std::string::npos) inDiag = true;
+        else if (inDiag && (l.empty() || l[0] != ' ')) inDiag = false;
+        if (inDiag) { diagLines++; CHECK(l.size() <= 120); }
+    }
+    CHECK(diagLines >= 8);                                                     // the sentence (2 lines), the three values, the title of the table and its rows
+    // csv: the compared columns come first and are the ones of 0.4.10; the diagnostic values are appended at the end of every row
+    auto split = [](std::string const& row) { std::vector<std::string> c; std::string cur; for (char ch : row) { if (ch == ',') { c.push_back(cur); cur.clear(); } else cur += ch; } c.push_back(cur); return c; };
+    auto lines = [](std::string const& text) { std::vector<std::string> v; size_t p = 0; while (p < text.size()) { size_t e = text.find('\n', p); if (e == std::string::npos) e = text.size(); v.push_back(text.substr(p, e - p)); p = e + 1; } return v; };
+    auto callRows = lines(R.callsCsv);
+    CHECK_EQ(callRows.size(), tr.calls.size() + 1);
+    CHECK(callRows[0] == "call,tick,clock,clock_after,dt,time_warp,frame,flags,fed_first,fed_count,x1,y1,yvel1,x2,y2,yvel2,rot1,box_w1,box_h1,vehicle1");
+    auto c0 = split(callRows[0]);
+    for (size_t i = 1; i < callRows.size(); i++) CHECK_EQ(split(callRows[i]).size(), c0.size());
+    auto r61 = split(callRows[61]);                                            // call 60 is at tick 60
+    CHECK(r61[1] == "60"); CHECK(r61[16] == "12.5000"); CHECK(r61[17] == "30.0000"); CHECK(r61[18] == "30.0000"); CHECK(r61[19] == "1");
+    CHECK(split(callRows[71])[19] == "4");
+    auto cmpRows = lines(R.compareCsv);
+    CHECK(cmpRows[0].rfind("tick,silent_x1,", 0) == 0);
+    const std::string tail = ",silent_rot1,real_rot1,silent_box_w1,real_box_w1,silent_box_h1,real_box_h1,silent_vehicle1,real_vehicle1";
+    CHECK(cmpRows[0].size() > tail.size() && cmpRows[0].compare(cmpRows[0].size() - tail.size(), tail.size(), tail) == 0);
+    auto h = split(cmpRows[0]);
+    for (size_t i = 1; i < cmpRows.size(); i++) CHECK_EQ(split(cmpRows[i]).size(), h.size());
+    auto t60 = split(cmpRows[61]);
+    const size_t base = h.size() - 8;
+    CHECK(t60[0] == "60"); CHECK(t60[base + 0] == "10.0000"); CHECK(t60[base + 1] == "12.5000"); CHECK(t60[base + 2] == "30.0000"); CHECK(t60[base + 3] == "30.0000");
+    CHECK(t60[base + 6] == "1"); CHECK(t60[base + 7] == "1");
+    CHECK(split(cmpRows[71])[base + 7] == "4");
+    // a tick only one side has: the other side's cells stay blank (the row keeps every column)
+    auto sim2 = sim; sim2.resize(300);
+    in.sim.samples = sim2; in.sim.endTick = 299;
+    auto R2 = buildTraceReport(in);
+    auto rows2 = lines(R2.compareCsv);
+    auto h2 = split(rows2[0]);
+    auto last = split(rows2.back());
+    CHECK_EQ(last.size(), h2.size()); CHECK(last[0] == "399"); CHECK(last[h2.size() - 8].empty()); CHECK(!last[h2.size() - 7].empty()); CHECK(last[h2.size() - 2].empty()); CHECK(last[h2.size() - 1] == "4");
+    // the game gave no values (all 0 on both sides, as with a game that does not offer them): no lines, only zeros in the csv
+    for (auto& s : sim) { s.rot1 = 0.f; s.rw1 = 0.f; s.rh1 = 0.f; s.mode1 = 0; }
+    RealTrace tr3;
+    tr3.begin(f.macro.macroHash, 4242, "Test Level", ev.size());
+    for (int t = 0; t < 400; t++) {
+        Sample s = real[size_t(t)]; s.rot1 = 0.f; s.rw1 = 0.f; s.rh1 = 0.f; s.mode1 = 0;
+        int idx = tr3.beginCall(t, double(t), 1.f / 240.f, 1.f, TraceFlag::LastTick, s);
+        tr3.endCall(idx, double(t) + 1.0);
+        if (t % 4 == 3) tr3.noteFrame(1.f / 60.f);
+    }
+    tr3.finish(TraceEnd::Completed);
+    in.real = &tr3; in.sim.samples = sim; in.sim.endTick = 399;
+    auto R3 = buildTraceReport(in);
+    CHECK(R3.compared); CHECK(!textHas(R3.result, "Values that are NOT compared")); CHECK(!textHas(R3.log, "Values that are NOT compared"));
+    CHECK(split(lines(R3.callsCsv)[61])[16] == "0.0000");
+}
+
 
 // A simulator that cannot take exactly one 1/240 s step per tick says so (SimResult::invalid): nothing it returned may count.
 
@@ -1599,4 +1757,66 @@ TEST(probe_report_and_summary_with_the_trace_comparison) {
     in.realFocusTo = -1;
     t = renderProbeReport(in);
     CHECK(has("The real playback was NOT recorded around those ticks.") && has("\"Probe: also record around tick\""));
+}
+
+// ---- v0.4.11: the mods of the game in the report, and what to do next --------------------------------------------------------------------------------------
+TEST(probe_report_has_the_mods_section_and_names_the_next_step) {
+    // the next step: only when the real recording does not hold the tick of the first difference
+    CHECK(probeNextStepLine(-1, 0, -1).empty());                               // no such tick
+    CHECK(probeNextStepLine(669, 664, 675).empty());                           // inside the focus window of the real recording ...
+    CHECK(probeNextStepLine(664, 664, 675).empty()); CHECK(probeNextStepLine(675, 664, 675).empty());   // ... both ends included
+    const std::string n1 = probeNextStepLine(669, 0, -1);                      // no focus window at all
+    CHECK(n1.rfind("To see what the REAL game does at tick 669: press Replay once", 0) == 0); CHECK(n1.find("then press Analyze again and send the new files.") != std::string::npos);
+    CHECK(!probeNextStepLine(676, 664, 675).empty()); CHECK(!probeNextStepLine(663, 664, 675).empty()); CHECK(!probeNextStepLine(100, 664, 675).empty());
+    CHECK(!probeNextStepLine(0, 0, -1).empty());                               // tick 0 is a tick; "no window" is realTo < realFrom
+    CHECK(probeNextStepLine(5, 0, 12).empty());                                // a window that starts at tick 0 holds tick 5
+    // in the summary, just before the file name: with the comparison made and a first difference
+    ProbeReportInput in;
+    in.real.available = true; in.real.note = "the last Replay of this macro did not end in a death";
+    in.trace.done = true; in.trace.baseFirstOver = 669; in.trace.rows.push_back(traceRowOf(0, "as set (what Analyze uses)", false, false));
+    in.realFocusFrom = 0; in.realFocusTo = -1;
+    auto L = probeSummaryLines(in, "x_probe.txt");
+    int next = 0;
+    for (auto const& l : L) if (l.rfind("To see what the REAL game does at tick 669: press Replay once", 0) == 0) next++;
+    CHECK_EQ(next, 1); CHECK(L.size() >= 2); CHECK(L.back().find("x_probe.txt") != std::string::npos); CHECK(L[L.size() - 2].rfind("To see what the REAL game does", 0) == 0);
+    in.realFocusFrom = 664; in.realFocusTo = 675;                              // the recording holds tick 669: nothing to ask for
+    for (auto const& l : probeSummaryLines(in, "x_probe.txt")) CHECK(l.find("To see what the REAL game does") == std::string::npos);
+    in.realFocusFrom = 0; in.realFocusTo = -1; in.trace.baseFirstOver = -1;    // the set-up Analyze used has no difference: nothing to look at
+    for (auto const& l : probeSummaryLines(in, "x_probe.txt")) CHECK(l.find("To see what the REAL game does") == std::string::npos);
+    in.trace.baseFirstOver = 669; in.trace.done = false; in.trace.why = "no real playback of this macro";   // no comparison was made
+    for (auto const& l : probeSummaryLines(in, "x_probe.txt")) CHECK(l.find("To see what the REAL game does") == std::string::npos);
+    // the mods section: after what the real game did, before the set-ups; trailing line breaks do not add blank lines; none when nothing was read
+    ProbeReportInput m;
+    m.modsText = "clirfan.gdfwr 0.4.11 (enabled)\nsomeone.mod 1.0.0 (enabled)\n  hook: PlayerObject::collidedWithObject\n\n";
+    const std::string t = renderProbeReport(m);
+    CHECK(t.find("== Mods in this game ==\nclirfan.gdfwr 0.4.11 (enabled)\n") != std::string::npos);
+    CHECK(t.find("  hook: PlayerObject::collidedWithObject\n\n== The silent replay in different set-ups") != std::string::npos);
+    CHECK(t.find("== What the real game did ==") < t.find("== Mods in this game ==")); CHECK(t.find("== Mods in this game ==") < t.find("== The silent replay in different set-ups"));
+    ProbeReportInput none;
+    CHECK(renderProbeReport(none).find("== Mods in this game ==") == std::string::npos);
+}
+
+TEST(probe_trace_rows_show_the_values_that_are_not_compared) {
+    auto real = tsmRun(300);
+    for (auto& r : real) { r.rot1 = 10.f; r.rw1 = 30.f; r.rh1 = 30.f; r.mode1 = 1; }
+    auto series = tickSeries(traceOf(real));
+    auto sim = real;                                                           // equal in every value; then the rotation of the silent run is off from tick 120 on
+    for (int t = 120; t < 300; t++) sim[size_t(t)].rot1 = 4.f;
+    ProbeTraceRow row = traceRowOf(0, "as set (what Analyze uses)", false, true);
+    probeTraceFill(row, sim, series, 200);
+    CHECK_EQ(row.firstOver, -1);                                               // x, y and yVel are equal: what the gate looks at shows nothing
+    CHECK(row.diagText == "rotation first differs at tick 120 (silent 4.000, real 10.000); hit box equal; vehicle equal");
+    std::string t = probeTraceRowText(row, 200);
+    CHECK(t.find("no difference at any of the 201 compared ticks  -> EQUAL to the real playback at every tick up to 200") != std::string::npos);
+    CHECK(t.find("\n    not compared (shown to find a cause): rotation first differs at tick 120") != std::string::npos);
+    CHECK(probeTraceEqual(row, 200));                                          // and it decides nothing: the row is still "equal"
+    // the horizon limits it: a rotation that differs only after the horizon is not mentioned as a difference
+    probeTraceFill(row, sim, series, 100);
+    CHECK(row.diagText == "rotation equal; hit box equal; vehicle equal");
+    // the game gave no such values: no sentence at all, and the text of the row is the one of 0.4.10
+    auto plain = tsmRun(300);
+    auto s2 = tickSeries(traceOf(plain));
+    ProbeTraceRow r2 = traceRowOf(0, "x", false, true);
+    probeTraceFill(r2, plain, s2, 200);
+    CHECK(r2.diagText.empty()); CHECK(probeTraceRowText(r2, 200).find("not compared") == std::string::npos);
 }

@@ -268,4 +268,28 @@ std::vector<std::string> wrapLines(std::string const& text, size_t width, std::s
 std::string sampleText(Sample const& s, int player, bool withNames = true);   // "x 3141.5900  y 105.0000  yVel -3.2000"
 std::string stepsPerFrameText(std::vector<std::pair<int, int>> const& v, size_t maxItems = 6);
 
+// ---- v0.4.11: values that are NOT compared ---------------------------------------------------------------------------------------------------------------
+// The game fills Sample::rot1 / rw1 / rh1 / mode1 for player 1 (analysis/Sample.hpp). They are no part of the comparison and the baseline gate never looks at them. The report shows
+// where the two runs differ in them, because on "Wave challenge 11" the positions and speeds were equal for 668 ticks and the silent replay then took a portal one step before the
+// real game did: a difference in the tilt of the sprite, the hit box or the vehicle that is already there BEFORE the first difference of x, y, yVel points at the cause.
+std::string vehicleName(int code);   // "cube" "ship" "ufo" "ball" "wave" "robot" "spider" "swing", then "^" (upside down) and "<" (sideways)
+inline constexpr float kDiagEps = 0.01f;   // degrees / units
+struct DiagDiff {
+    int first = -1;                    // first tick at which the two runs differ in this value (-1 = never)
+    float sim = 0, real = 0;           // the value there (the hit box: its width)
+    float sim2 = 0, real2 = 0;         // the hit box: its height
+    int count = 0, compared = 0;       // ticks that differ, ticks that were compared (both sides have the tick)
+};
+struct DiagCompare {
+    bool filled = false;               // the game gave at least one of the values, on either side (all zero everywhere = they were not read)
+    DiagDiff rot, box, vehicle;
+};
+// upTo: only the ticks 0..upTo take part (the probe compares up to its horizon).
+DiagCompare compareDiagnostics(std::vector<Sample> const& sim, TickSeries const& real, int upTo = 1 << 30);
+// One sentence for a table row: "rotation first differs at tick 640 (silent 12.300, real 9.100); hit box equal; vehicle equal" ("" when the game gave no such values).
+std::string diagCompareText(DiagCompare const& d);
+// The lines for the log and the result screen: where the values first differ, and a table of the ticks around `at` (-1 = none) with both sides' rotation, hit box and vehicle.
+// Empty when the game did not give the values.
+std::vector<std::string> diagnosticLines(std::vector<Sample> const& sim, TickSeries const& real, int at, int before = 8, int after = 4);
+
 }  // namespace gdfwr

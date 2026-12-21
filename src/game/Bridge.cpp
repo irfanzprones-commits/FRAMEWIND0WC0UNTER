@@ -872,6 +872,17 @@ uint64_t physicsHash(PlayLayer* pl) {
 
 // v0.4.0: what the route signature can see WITHOUT any object hook: the mode, gravity side, direction, mirror and speed of each player, dual mode and
 // the time warp. A portal that changes none of these is invisible to it; orbs, pads and triggers are not seen at all (docs/ANALYSIS_STATUS.md).
+namespace {
+int vehicleMode(PlayerObject* p) {   // 0 cube, 1 ship, 2 ufo, 3 ball, 4 wave, 5 robot, 6 spider, 7 swing
+    return p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4 : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
+}
+}  // namespace
+
+int vehicleCode(PlayerObject* p) {
+    if (!p) return 0;
+    return vehicleMode(p) + (p->m_isUpsideDown ? 8 : 0) + (p->m_isSideways ? 16 : 0);
+}
+
 RouteSnapshot routeSnapshot(PlayLayer* pl) {
     RouteSnapshot r;
     if (!pl) return r;
@@ -880,7 +891,7 @@ RouteSnapshot routeSnapshot(PlayLayer* pl) {
     auto fill = [&](RouteSnapshot::P& o, PlayerObject* p) {
         if (!p) return;
         o.present = true;
-        o.mode = p->m_isShip ? 1 : p->m_isBird ? 2 : p->m_isBall ? 3 : p->m_isDart ? 4 : p->m_isRobot ? 5 : p->m_isSpider ? 6 : p->m_isSwing ? 7 : 0;
+        o.mode = vehicleMode(p);
         o.upsideDown = p->m_isUpsideDown;
         o.sideways = p->m_isSideways;
         o.goingLeft = p->m_isGoingLeft;
@@ -899,6 +910,16 @@ gdfwr::Sample sampleOf(PlayLayer* pl) {
         s.x1 = p->getPositionX();
         s.y1 = p->getPositionY();
         s.vy1 = float(p->m_yVelocity);
+        // v0.4.11: DIAGNOSTIC values of player 1 (the report shows where the silent replay and the real playback differ in them; nothing compares or decides on them):
+        // the rotation of the player's node, the size of its hit box as the game holds it (0 x 0 = this SDK has no m_objectRect), its vehicle.
+        s.rot1 = p->getRotation();
+        [&](auto* g) {   // a generic lambda: an SDK without m_objectRect compiles to "not readable" (0 x 0) instead of an error
+            if constexpr (requires { g->m_objectRect.size.width; g->m_objectRect.size.height; }) {
+                s.rw1 = float(g->m_objectRect.size.width);
+                s.rh1 = float(g->m_objectRect.size.height);
+            }
+        }(p);
+        s.mode1 = vehicleCode(p);
     }
     if (auto* p = pl->m_player2; p && player2Active(pl)) {
         s.x2 = p->getPositionX();

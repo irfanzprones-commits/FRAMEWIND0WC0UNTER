@@ -18,6 +18,9 @@ uint64_t levelHash(GJGameLevel* level);
 std::vector<float> randomTriggerXs(PlayLayer* pl);
 uint64_t stateHash(PlayLayer* pl);              // state at the START of a tick (Part 3 / 4.10)
 gdfwr::Sample sampleOf(PlayLayer* pl);
+// v0.4.11: the vehicle of a player as one number: 0 cube, 1 ship, 2 ufo, 3 ball, 4 wave, 5 robot, 6 spider, 7 swing; +8 when it is upside down, +16 when it is sideways
+// (the same numbers as routeSnapshot's modes). A DIAGNOSTIC value of the trace (Sample::mode1): shown in the report, never compared, never decides anything.
+int vehicleCode(PlayerObject* p);
 // v0.4.0: the state at the start of a tick without the tick and without the held-button flags (the PHYSICS hash).
 uint64_t physicsHash(PlayLayer* pl);
 // v0.4.0: the facts the route signature can see without any object hook (mode, gravity side, direction, mirror, speed, dual, time warp).

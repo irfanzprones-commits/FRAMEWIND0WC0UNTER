@@ -23,6 +23,8 @@ void probeDumpTick(PlayLayer* pl, int tick, char const* tag, bool half, bool las
 void probeDumpDeath(PlayLayer* pl, PlayerObject* player, GameObject* obj, int tick, char const* tag, std::string& out);
 // Which of the optional members this game / SDK has (one line), so the report says what it could NOT read.
 std::string probeMembersLine();
+// v0.4.11: the mods loaded in this game, and the hooks of the other ones on the game's own classes (text for the report; "" never: one line at least).
+std::string probeModsText();
 
 // ---- the recorder of the REAL playback (Jobs.cpp / Hooks.cpp) --------------------------------------------------------------------------------
 void probeRealArm();                                                         // startReplay: arm it (setting "probe-enabled") for the macro that is played
@@ -42,6 +44,9 @@ SilentCfg probeVariantCfg(int id, SilentCfg const& base);   // the set-up of a v
 // The silent set-up that earlier probes adopted for this level (0 = none). Applied by GameLock; reversible by the setting "silent-use-adopted".
 int probeAdoptedFor(int64_t levelId);
 void probeSetAdopted(int64_t levelId, int id);
+// v0.4.11: the tick at which the silent replay first left the real playback in a refused analysis of this level (0 = none): the next Replay records a window around it, also after a restart.
+int probeFocusFor(int64_t levelId);
+void probeSetFocus(int64_t levelId, int tick);
 
 struct ProbeResult {
     bool ran = false;

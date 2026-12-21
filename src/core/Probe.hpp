@@ -82,6 +82,7 @@ struct ProbeTraceRow {
     int firstOver = -1;          // the first tick at which a value differs by more than epsilon (-1 = none)
     int overCount = 0;           // compared ticks that differ
     std::string diff;            // what differs at firstOver, e.g. "yVel -3.5940 (real -7.1880)"
+    std::string diagText;        // v0.4.11: the values that are NOT compared (rotation of the player's sprite, hit box, vehicle) against the real playback up to the horizon; "" = the game gave none
 };
 
 struct ProbeTraceInfo {
@@ -129,7 +130,13 @@ struct ProbeReportInput {
     std::string silentFrameDump;            // display frames, the state at the START of each frame around the first difference of that run
     int silentFocusTick = -1, silentFrameTick = -1;   // the first differences those two dumps are about
     int realFocusFrom = 0, realFocusTo = -1;   // the ticks of the focus window of the real recording (-1: none was asked for)
+    // v0.4.11
+    std::string modsText;                   // the mods that are loaded in this game and the hooks of the other ones that touch the game's own classes (empty: not read)
 };
+
+// v0.4.11: what to do next when the first difference from the real playback is at a tick the real recording does not hold: one sentence, "" when the recording has that tick (or there
+// is no tick). realFrom..realTo = the focus window of the last real recording (realTo < realFrom: it has none).
+std::string probeNextStepLine(int at, int realFrom, int realTo);
 
 std::string renderProbeReport(ProbeReportInput const& in);
 

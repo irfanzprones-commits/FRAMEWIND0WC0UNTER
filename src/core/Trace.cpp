@@ -547,6 +547,84 @@ std::string sampleText(Sample const& s, int player, bool withNames) {
     return withNames ? sf("x %.4f  y %.4f  yVel %.4f", double(x), double(y), double(v)) : sf("%.4f, %.4f, %.4f", double(x), double(y), double(v));
 }
 
+// ---- v0.4.11: values that are not compared (see Trace.hpp) -----------------------------------------------------------------------------------------------------
+std::string vehicleName(int code) {
+    static char const* const names[8] = {"cube", "ship", "ufo", "ball", "wave", "robot", "spider", "swing"};
+    const int c = std::max(0, code);
+    std::string s = names[c & 7];
+    if (c & 8) s += "^";
+    if (c & 16) s += "<";
+    return s;
+}
+
+namespace {
+bool angleDiffers(float a, float b) { return std::fabs(std::remainder(double(a) - double(b), 360.0)) > double(kDiagEps); }
+bool valueDiffers(float a, float b) { return std::fabs(double(a) - double(b)) > double(kDiagEps); }
+bool diagFilled(Sample const& s) { return s.rot1 != 0.f || s.rw1 != 0.f || s.rh1 != 0.f || s.mode1 != 0; }
+}  // namespace
+
+DiagCompare compareDiagnostics(std::vector<Sample> const& sim, TickSeries const& real, int upTo) {
+    DiagCompare d;
+    const int n = std::min(std::min(int(sim.size()), real.size()), upTo < 0 ? 0 : (upTo == (1 << 30) ? upTo : upTo + 1));
+    for (int t = 0; t < n; t++) {
+        if (!real.has(t)) continue;
+        Sample const& a = sim[size_t(t)];
+        Sample const& b = real.s[size_t(t)];
+        if (diagFilled(a) || diagFilled(b)) d.filled = true;
+        auto note = [&](DiagDiff& dd, bool differs, float x, float y, float x2, float y2) {
+            dd.compared++;
+            if (!differs) return;
+            if (dd.first < 0) { dd.first = t; dd.sim = x; dd.real = y; dd.sim2 = x2; dd.real2 = y2; }
+            dd.count++;
+        };
+        note(d.rot, angleDiffers(a.rot1, b.rot1), a.rot1, b.rot1, 0.f, 0.f);
+        note(d.box, valueDiffers(a.rw1, b.rw1) || valueDiffers(a.rh1, b.rh1), a.rw1, b.rw1, a.rh1, b.rh1);
+        note(d.vehicle, a.mode1 != b.mode1, float(a.mode1), float(b.mode1), 0.f, 0.f);
+    }
+    return d;
+}
+
+std::string diagCompareText(DiagCompare const& d) {
+    if (!d.filled) return {};
+    std::string t;
+    if (d.rot.first < 0) t = "rotation equal";
+    else t = sf("rotation first differs at tick %d (silent %.3f, real %.3f)", d.rot.first, double(d.rot.sim), double(d.rot.real));
+    if (d.box.first < 0) t += "; hit box equal";
+    else t += sf("; hit box first differs at tick %d (silent %.2f x %.2f, real %.2f x %.2f)", d.box.first, double(d.box.sim), double(d.box.sim2), double(d.box.real), double(d.box.real2));
+    if (d.vehicle.first < 0) t += "; vehicle equal";
+    else t += sf("; vehicle first differs at tick %d (silent %s, real %s)", d.vehicle.first, vehicleName(int(d.vehicle.sim)).c_str(), vehicleName(int(d.vehicle.real)).c_str());
+    return t;
+}
+
+std::vector<std::string> diagnosticLines(std::vector<Sample> const& sim, TickSeries const& real, int at, int before, int after) {
+    std::vector<std::string> v;
+    const DiagCompare d = compareDiagnostics(sim, real);
+    if (!d.filled) return v;
+    v.push_back("Values that are NOT compared (they decide nothing; they are shown to find a cause): the rotation of the player's sprite in degrees, the size of its hit box, its vehicle "
+                "(^ = upside down, < = sideways).");
+    if (d.rot.first < 0) v.push_back(sf("  rotation: equal (within %.2f degrees) at all %d compared ticks", double(kDiagEps), d.rot.compared));
+    else v.push_back(sf("  rotation: FIRST DIFFERENCE at tick %d: silent %.3f, real %.3f; %d of %d compared ticks differ", d.rot.first, double(d.rot.sim), double(d.rot.real), d.rot.count, d.rot.compared));
+    if (d.box.first < 0) v.push_back(sf("  hit box: equal (within %.2f) at all %d compared ticks", double(kDiagEps), d.box.compared));
+    else v.push_back(sf("  hit box: FIRST DIFFERENCE at tick %d: silent %.2f x %.2f, real %.2f x %.2f; %d of %d compared ticks differ", d.box.first, double(d.box.sim), double(d.box.sim2),
+                        double(d.box.real), double(d.box.real2), d.box.count, d.box.compared));
+    if (d.vehicle.first < 0) v.push_back(sf("  vehicle: equal at all %d compared ticks", d.vehicle.compared));
+    else v.push_back(sf("  vehicle: FIRST DIFFERENCE at tick %d: silent %s, real %s; %d of %d compared ticks differ", d.vehicle.first, vehicleName(int(d.vehicle.sim)).c_str(),
+                        vehicleName(int(d.vehicle.real)).c_str(), d.vehicle.count, d.vehicle.compared));
+    if (at >= 0 && at < int(sim.size())) {
+        v.push_back(sf("  around tick %d (rotation, hit box, vehicle):", at));
+        const int hi = std::min(at + std::max(0, after), int(sim.size()) - 1);
+        for (int t = std::max(0, at - std::max(0, before)); t <= hi; t++) {
+            Sample const& a = sim[size_t(t)];
+            if (!real.has(t)) { v.push_back(sf("    tick %d: silent %.3f  %.1fx%.1f  %s   real: no data", t, double(a.rot1), double(a.rw1), double(a.rh1), vehicleName(a.mode1).c_str())); continue; }
+            Sample const& b = real.s[size_t(t)];
+            const bool differs = angleDiffers(a.rot1, b.rot1) || valueDiffers(a.rw1, b.rw1) || valueDiffers(a.rh1, b.rh1) || a.mode1 != b.mode1;
+            v.push_back(sf("    tick %d: silent %9.3f  %.1fx%.1f  %-7s  real %9.3f  %.1fx%.1f  %-7s  %s", t, double(a.rot1), double(a.rw1), double(a.rh1), vehicleName(a.mode1).c_str(),
+                           double(b.rot1), double(b.rw1), double(b.rh1), vehicleName(b.mode1).c_str(), differs ? "DIFFERENT" : "equal"));
+        }
+    }
+    return v;
+}
+
 std::string stepsPerFrameText(std::vector<std::pair<int, int>> const& v, size_t maxItems) {
     if (v.empty()) return "n/a";
     std::vector<std::pair<int, int>> byCount = v;
@@ -607,13 +685,15 @@ namespace {
 std::string num9(float v) { return sf("%.9g", double(v)); }
 
 std::string callsCsvOf(RealTrace const& tr) {
-    std::string s = "call,tick,clock,clock_after,dt,time_warp,frame,flags,fed_first,fed_count,x1,y1,yvel1,x2,y2,yvel2\n";
-    s.reserve(tr.calls.size() * 110 + 100);
+    // v0.4.11: the last four columns (rot1 ... vehicle1) are values that are NOT compared (see Trace.hpp, compareDiagnostics); 0 = the game did not give them
+    std::string s = "call,tick,clock,clock_after,dt,time_warp,frame,flags,fed_first,fed_count,x1,y1,yvel1,x2,y2,yvel2,rot1,box_w1,box_h1,vehicle1\n";
+    s.reserve(tr.calls.size() * 140 + 100);
     for (size_t i = 0; i < tr.calls.size(); i++) {
         auto const& c = tr.calls[i];
         s += sf("%zu,%d,%.6f,%.6f,%.9g,%.9g,%u,%s,%d,%u,", i, int(c.tick), c.clock, c.clockAfter, double(c.dt), double(c.timeWarp), unsigned(c.frame),
                 flagLetters(c.flags).c_str(), int(c.fedFirst), unsigned(c.fedCount));
-        s += num9(c.s.x1) + "," + num9(c.s.y1) + "," + num9(c.s.vy1) + "," + num9(c.s.x2) + "," + num9(c.s.y2) + "," + num9(c.s.vy2) + "\n";
+        s += num9(c.s.x1) + "," + num9(c.s.y1) + "," + num9(c.s.vy1) + "," + num9(c.s.x2) + "," + num9(c.s.y2) + "," + num9(c.s.vy2);
+        s += sf(",%.4f,%.4f,%.4f,%d\n", double(c.s.rot1), double(c.s.rw1), double(c.s.rh1), c.s.mode1);
     }
     return s;
 }
@@ -621,9 +701,11 @@ std::string callsCsvOf(RealTrace const& tr) {
 std::string compareCsvOf(std::vector<Sample> const& sim, TickSeries const& real, RealTrace const& tr, float eps) {
     std::string s =
         "tick,silent_x1,silent_y1,silent_yvel1,real_x1,real_y1,real_yvel1,diff_x1,diff_y1,diff_yvel1,differs,real_calls,real_flags,real_frame,real_fed,"
-        "silent_x2,silent_y2,silent_yvel2,real_x2,real_y2,real_yvel2\n";
+        "silent_x2,silent_y2,silent_yvel2,real_x2,real_y2,real_yvel2,"
+        // v0.4.11: values that are NOT compared (the gate ignores them): the rotation of the sprite, the hit box, the vehicle; blank = no data on that side
+        "silent_rot1,real_rot1,silent_box_w1,real_box_w1,silent_box_h1,real_box_h1,silent_vehicle1,real_vehicle1\n";
     int n = std::max(int(sim.size()), real.size());
-    s.reserve(size_t(n) * 150 + 200);
+    s.reserve(size_t(n) * 200 + 200);
     for (int t = 0; t < n; t++) {
         bool hs = t < int(sim.size()), hr = real.has(t);
         s += std::to_string(t) + ",";
@@ -644,6 +726,19 @@ std::string compareCsvOf(std::vector<Sample> const& sim, TickSeries const& real,
         }
         if (hs) s += num9(sim[size_t(t)].x2) + "," + num9(sim[size_t(t)].y2) + "," + num9(sim[size_t(t)].vy2) + ","; else s += ",,,";
         if (hr) s += num9(real.s[size_t(t)].x2) + "," + num9(real.s[size_t(t)].y2) + "," + num9(real.s[size_t(t)].vy2); else s += ",,";
+        // v0.4.11: the values that are not compared, silent then real for each of the four
+        auto pair = [&](float a, float b, char const* fmt) {
+            s += ",";
+            if (hs) s += sf(fmt, double(a));
+            s += ",";
+            if (hr) s += sf(fmt, double(b));
+        };
+        Sample const* sa = hs ? &sim[size_t(t)] : nullptr;
+        Sample const* sb = hr ? &real.s[size_t(t)] : nullptr;
+        pair(sa ? sa->rot1 : 0.f, sb ? sb->rot1 : 0.f, "%.4f");
+        pair(sa ? sa->rw1 : 0.f, sb ? sb->rw1 : 0.f, "%.4f");
+        pair(sa ? sa->rh1 : 0.f, sb ? sb->rh1 : 0.f, "%.4f");
+        pair(sa ? float(sa->mode1) : 0.f, sb ? float(sb->mode1) : 0.f, "%.0f");
         s += "\n";
     }
     return s;
@@ -875,6 +970,9 @@ TraceReport buildTraceReport(TraceInput const& in) {
                                d ? (t == C.firstOver ? "DIFFERENT  <-- first" : "DIFFERENT") : "equal"));
         }
     }
+
+    // v0.4.11: values that are not compared (rotation of the sprite, hit box, vehicle): where the two sides differ in them (result screen + log; nothing when the game did not give them)
+    for (auto const& l : diagnosticLines(S.samples, series, C.firstOver)) for (auto const& w : wrapLines(l, 120)) { R.result.push_back(w); R.log.push_back(w); }
 
     // frame structure, both sides (result screen + log)
     std::vector<std::string> structure;

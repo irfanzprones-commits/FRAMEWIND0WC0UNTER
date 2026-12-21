@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.10",
+	"version": "v0.4.11",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -382,7 +382,7 @@
 		"probe-focus-tick": {
 			"type": "int",
 			"name": "Probe: also record around tick",
-			"description": "0 (default): off. A tick number: while Replay plays your macro, the probe file also gets the state of the game in the 5 ticks before and the 6 ticks after that tick, with more objects per tick (up to 24). Use it for the tick at which the silent replay first differed from the real playback (the Geode log and the _probe.txt of a refused analysis say which tick that is). With 0, the Replay that follows a refused analysis records around that tick by itself. Only does anything while \"Probe: compare the silent replay with the real game\" is on.",
+			"description": "0 (default): off. A tick number: while Replay plays your macro, the probe file also gets the state of the game in the 5 ticks before and the 6 ticks after that tick, with more objects per tick (up to 24). Use it for the tick at which the silent replay first differed from the real playback (the Geode log and the _probe.txt of a refused analysis say which tick that is). With 0, the Replay that follows a refused analysis records around that tick by itself (0.4.11: the tick is remembered for the level, also after the game is restarted, until an analysis of the level passes the baseline). Only does anything while \"Probe: compare the silent replay with the real game\" is on.",
 			"default": 0,
 			"min": 0,
 			"max": 1000000

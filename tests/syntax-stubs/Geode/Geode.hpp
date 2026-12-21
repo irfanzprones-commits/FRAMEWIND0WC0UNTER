@@ -46,9 +46,13 @@ public:
     CCPoint convertToNodeSpace(CCPoint const& p) { return p; }
     float getPositionX() { return m_px; }
     float getPositionY() { return m_py; }
-    float getRotation() { return 0; }
+    float getRotation() { return m_nodeRotation; }
+    void setRotation(float r) { m_nodeRotation = r; }
+    float m_nodeRotation = 0;
     void setScale(float v) { m_scale = v; }
     float getScale() const { return m_scale; }
+    float getScaleX() const { return m_scale; }
+    float getScaleY() const { return m_scale; }
     void setAnchorPoint(CCPoint) {}
     void ignoreAnchorPointForPosition(bool) {}
     void setVisible(bool v) { m_vis = v; }
@@ -111,6 +115,10 @@ template <class T> struct Result {
 struct Keybind {};
 enum class NotificationIcon { Success, Error };
 class Notification { public: static Notification* create(std::string const&, NotificationIcon) { return new Notification; } void show() {} };
+#ifndef GDFWR_STUB_NO_MODLIST_MEMBERS
+struct VersionInfo { std::string toVString() const { return "v1.0.0"; } };
+struct Hook { std::string name; bool enabled = true; std::string getDisplayName() const { return name; } bool isEnabled() const { return enabled; } };
+#endif
 class Mod {
 public:
     static Mod* get() { static Mod m; return &m; }
@@ -139,6 +147,19 @@ public:
         else return T{};
     }
     std::string expandSpriteName(std::string_view name) { return "clirfan.gdfwr/" + std::string(name); }
+#ifndef GDFWR_STUB_NO_MODLIST_MEMBERS   // v0.4.11: the list of loaded mods and their hooks (OPTIONAL bindings: src/game/Probe.cpp probeModsText compiles with and without them)
+    std::string stubId = "clirfan.gdfwr";
+    mutable std::vector<Hook> stubHooks;   // a test fills them in
+    std::string getID() const { return stubId; }
+    VersionInfo getVersion() const { return {}; }
+    bool isEnabled() const { return true; }
+    std::vector<Hook*> getHooks() const { std::vector<Hook*> v; for (auto& h : stubHooks) v.push_back(&h); return v; }
+    // a second mod of the game, with hooks, for the list of mods (the first one in the list is this mod)
+    static Mod* stubOther() {
+        static Mod* m = [] { auto* x = new Mod; x->stubId = "other.mod"; x->stubHooks = {{"PlayerObject::collidedWithObject", true}, {"MenuLayer::init", true}, {"GJBaseGameLayer::processCommands", false}}; return x; }();
+        return m;
+    }
+#endif
     asp::fs::Path getSaveDir() { return {}; }
     static std::map<std::string, int64_t>& stubSaved() { static std::map<std::string, int64_t> m; return m; }   // v0.4.4: integers are kept (the probe saves the adopted silent set-up)
     template <class T> T getSavedValue(std::string const& k, T fallback) {
@@ -152,6 +173,9 @@ public:
     static Loader* get() { static Loader l; return &l; }
     std::string getGameVersion() { return "2.2091"; }
     bool isModLoaded(std::string const&) { return false; }
+#ifndef GDFWR_STUB_NO_MODLIST_MEMBERS
+    std::vector<Mod*> getAllMods() { return {Mod::get(), Mod::stubOther()}; }
+#endif
 };
 template <class C> void listenForKeybindSettingPresses(std::string, C&&) {}
 namespace file {
@@ -247,20 +271,25 @@ struct GJGameLevel {
 };
 #ifndef GDFWR_STUB_NO_PROBE_MEMBERS   // v0.4.4: the members of the GD 2.2 bindings (docs.geode-sdk.org) that the probe reads; all OPTIONAL: src/game/Probe.cpp must also compile without them
 enum class GameObjectType { Solid = 0, Hazard = 2, Decoration = 7 };
+// v0.4.11: the oriented box of a rotated object; the member names are the ones this code TRIES (the real OBB2D may differ: the dump then writes the raw numbers only)
+struct OBB2D : cocos2d::CCNode { cocos2d::CCPoint m_center, m_p1, m_p2, m_p3, m_p4; float m_rotation = 0, m_width = 0, m_height = 0, m_extra[3] = {0, 0, 0}; };
 struct GameObject : cocos2d::CCNode {
     int m_objectID = 0;
     GameObjectType m_objectType = GameObjectType::Solid;
     cocos2d::CCRect m_objectRect;
+    OBB2D* m_orientedBox = nullptr;
     bool m_isObjectRectDirty = false, m_isActivated = false, m_isDisabled = false, m_isDisabled2 = false, m_isGroupDisabled = false, m_isNoTouch = false, m_isHide = false,
          m_isInvisible = false, m_isPassable = false, m_shouldDeactivate = false, m_skipVisibilityCulling = false, m_useObjectRect = false, m_hasExtendedCollision = false;
     int m_innerSectionIndex = 0, m_middleSectionIndex = 0, m_outerSectionIndex = 0, m_enabledGroupsCounter = 0;
-    void* m_orientedBox = nullptr;
 };
 #else
 struct GameObject : cocos2d::CCNode { int m_objectID = 0; };
 #endif
-struct PlayerObject : cocos2d::CCNode {
+struct PlayerObject : GameObject {      // v0.4.11: like the real class, a GameObject (m_objectRect, m_orientedBox ... for the probe)
     std::map<int, bool> m_holdingButtons;  // 2.2091 a map keyed by PlayerButton, not an array
+#ifndef GDFWR_STUB_NO_PROBE_MEMBERS
+    GameObject* m_lastActivatedPortal = nullptr;   // v0.4.11 probe (optional)
+#endif
     double m_yVelocity = 0;
     float m_playerSpeed = 0, m_gravityMod = 1;
     bool m_isUpsideDown = false, m_isSideways = false, m_isShip = false, m_isBird = false, m_isBall = false, m_isDart = false, m_isRobot = false,

@@ -253,7 +253,8 @@ void FwAnalysisJob::runProbeStep() {
             if (at < 0 && run.died) at = run.deathTick;
             if (at >= 0) {
                 S.probe.autoFocus = at;
-                log::info("GDFWR: the silent replay first leaves the real playback at tick {}. The next Replay is recorded around that tick (State probe focus; or set \"Probe: also record around tick\").", at);
+                probeSetFocus(m_file.level.levelId, at);   // v0.4.11: remembered for this level, also after the game is restarted
+                log::info("GDFWR: the silent replay first leaves the real playback at tick {}. The next Replay is recorded around that tick (remembered for this level; or set \"Probe: also record around tick\").", at);
             }
         }
     }
@@ -278,6 +279,9 @@ void FwAnalysisJob::finalize() {
         m_message = res.abortMessage.empty() ? std::string("The analysis stopped before the macro was replayed completely.") : res.abortMessage;
         return;
     }
+    // v0.4.11: the baseline passed: the tick that a refusal left for the next Replay is not needed any more
+    if (probeFocusFor(m_file.level.levelId) > 0) probeSetFocus(m_file.level.levelId, 0);
+    State::get().probe.autoFocus = -1;
     if (!res.complete) {
         int measured = 0;   // windows that say something (a stopped run that measured nothing must not replace the result the file already has)
         for (auto const& r : res.records)

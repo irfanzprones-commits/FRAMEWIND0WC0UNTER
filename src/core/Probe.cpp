@@ -67,7 +67,9 @@ void probeTraceFill(ProbeTraceRow& row, std::vector<Sample> const& sim, TickSeri
     row.firstOver = -1;
     row.overCount = 0;
     row.diff.clear();
+    row.diagText.clear();
     if (sim.empty() || horizon < 0) return;
+    row.diagText = diagCompareText(compareDiagnostics(sim, real, horizon));   // v0.4.11: not compared, only shown
     const size_t n = std::min(sim.size(), size_t(horizon) + 1);   // only the ticks up to the horizon take part
     std::vector<Sample> part(sim.begin(), sim.begin() + std::ptrdiff_t(n));
     TraceCompare c = compareSamples(part, real, kTraceEpsilon);
@@ -112,6 +114,7 @@ std::string probeTraceRowText(ProbeTraceRow const& r, int horizon) {
     }
     if (!r.stopNote.empty()) t += ". " + r.stopNote;
     if (probeTraceEqual(r, horizon)) t += fmt("  -> EQUAL to the real playback at every tick up to %d", horizon);
+    if (!r.diagText.empty()) t += ".\n    not compared (shown to find a cause): " + r.diagText;   // v0.4.11
     return t;
 }
 
@@ -185,8 +188,18 @@ std::vector<std::string> probeSummaryLines(ProbeReportInput const& in, std::stri
     } else if (!in.trace.done && !in.trace.why.empty()) {
         out.push_back("Not compared tick by tick with the real playback: " + in.trace.why + ".");
     }
+    if (in.trace.done) {   // v0.4.11: the real recording has to hold the tick of the first difference to say what the real game does there
+        const std::string next = probeNextStepLine(in.trace.baseFirstOver, in.realFocusFrom, in.realFocusTo);
+        if (!next.empty()) out.push_back(next);
+    }
     if (!fileName.empty()) out.push_back("Everything the probe saw is in the file " + fileName + " (please send it).");
     return out;
+}
+
+std::string probeNextStepLine(int at, int realFrom, int realTo) {
+    if (at < 0) return {};
+    if (realTo >= realFrom && realTo >= 0 && at >= realFrom && at <= realTo) return {};
+    return "To see what the REAL game does at tick " + std::to_string(at) + ": press Replay once (it is recorded around that tick; the tick is remembered for this level), then press Analyze again and send the new files.";
 }
 
 std::string renderProbeReport(ProbeReportInput const& in) {
@@ -207,6 +220,13 @@ std::string renderProbeReport(ProbeReportInput const& in) {
         if (!in.real.killerText.empty()) line(o, in.real.killerText);
     } else {
         line(o, in.real.note.empty() ? std::string("No usable real playback of this macro (it has to end in a death to be an oracle).") : in.real.note);
+    }
+    if (!in.modsText.empty()) {   // v0.4.11
+        std::string m = in.modsText;
+        while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
+        line(o, "");
+        line(o, "== Mods in this game ==");
+        line(o, m);
     }
     line(o, "");
     line(o, "== The silent replay in different set-ups (the same macro, and no input at all) ==");

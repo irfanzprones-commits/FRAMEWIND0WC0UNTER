@@ -876,8 +876,57 @@ static void testProbeDumpHasTheCollisionMachineryAndLeavesOutTheRest() {
     // the members line says which members this build has (all of them in the stub)
     auto m = G::probeMembersLine();
     CHECK(has(m, "m_hazardCollisionObjects=yes") && has(m, "m_sections=yes") && has(m, "m_objectRect=yes") && has(m, "m_anticheatSpike=yes") && !has(m, "=NO"));
+    CHECK(has(m, "| OBB2D: m_center=yes m_rotation=yes m_width=yes m_height=yes m_p1=yes m_p4=yes bytes_behind_CCNode=") && has(m, "| PlayerObject: m_lastActivatedPortal=yes"));   // v0.4.11
+    // v0.4.11: the rotation and the vehicle of the player, the portal it touched last and its oriented box; the rotation and scale of every object, the oriented box of the ones that are
+    // neither blocks nor decoration in the wide form (the focus window) only
+    CHECK(has(d, " rot=0.000 mode=cube lastPortal=none obb=null"));
+    CHECK(has(d, " rot=0.000 sc=(1.000,1.000)"));
+    CHECK(!has(d, "obb=set"));                                                           // the narrow form: no oriented box of an object
+    g.p1.m_isShip = true; g.p1.m_isUpsideDown = true; g.p1.setRotation(33.5f);
+    GameObject portalOb; portalOb.m_objectID = 660; g.p1.m_lastActivatedPortal = &portalOb;
+    auto* obb = new OBB2D;
+    obb->m_center = {30.f, 22.f}; obb->m_rotation = 48.f; obb->m_width = 34.f; obb->m_height = 86.f;
+    obb->m_p1 = {1.f, 2.f}; obb->m_p2 = {3.f, 4.f}; obb->m_p3 = {5.f, 6.f}; obb->m_p4 = {7.f, 8.f};
+    spike->m_orientedBox = obb;
+    spike->setRotation(48.f); spike->setScale(1.f);
+    std::string w;
+    G::probeDumpTick(&g, 8, "TEST", false, true, w, true);                              // the wide form
+    CHECK(has(w, " rot=33.500 mode=ship^ lastPortal=660 obb=null"));
+    CHECK(has(w, " rot=48.000 sc=(1.000,1.000) obb=set obb.c=(30.000,22.000) obb.rot=48.000 obb.size=(34.000,86.000) obb.p=(1.000,2.000)(3.000,4.000)(5.000,6.000)(7.000,8.000) obb.raw=["));
+    std::string nw;
+    G::probeDumpTick(&g, 8, "TEST", false, true, nw, false);                            // the narrow form: the rotation yes, the box no
+    CHECK(has(nw, " rot=48.000 sc=(1.000,1.000)") && !has(nw, "obb=set"));
+    {   // the block (a plain solid) has no oriented box in the dump, even in the wide form; the hazard before it has
+        const size_t blockAt = w.find("  o id=1 ty=0");
+        CHECK(blockAt != std::string::npos && w.find("obb=", blockAt) == std::string::npos);
+    }
+    spike->m_orientedBox = nullptr; delete obb;
+    g.p1.m_isShip = false; g.p1.m_isUpsideDown = false; g.p1.setRotation(0.f); g.p1.m_lastActivatedPortal = nullptr;
     for (auto* c : g.m_sections) if (c) { for (auto* y : *c) delete y; delete c; }
     for (auto* c : g.m_sectionSizes) delete c;
+}
+
+// v0.4.11: the mods of the game and the hooks of the other ones on the classes that decide collision, physics and timing
+static void testProbeModsTextListsTheModsAndTheHooksOfTheOtherOnes() {
+    const std::string t = G::probeModsText();
+    CHECK(has(t, "Loaded mods: 2 (2 enabled)."));
+    CHECK(has(t, "\n  clirfan.gdfwr v1.0.0 (this mod)\n"));                                          // this mod: listed, its own hooks are not
+    CHECK(has(t, "\n  other.mod v1.0.0\n    hook PlayerObject::collidedWithObject\n    hook GJBaseGameLayer::processCommands (hook disabled)\n"));
+    CHECK(!has(t, "MenuLayer::init"));                                                            // not one of the classes that matter
+    // the report of the probe carries it in its own section
+    gdfwr::ProbeReportInput in;
+    in.modsText = t;
+    const std::string r = gdfwr::renderProbeReport(in);
+    CHECK(has(r, "== Mods in this game ==\nLoaded mods: 2 (2 enabled)."));
+    // many hooks: at most 25 per mod are listed, and it says so
+    auto* other = geode::Mod::stubOther();
+    other->stubHooks.clear();
+    for (int i = 0; i < 40; i++) other->stubHooks.push_back({"PlayerObject::hook" + std::to_string(i), true});
+    const std::string many = G::probeModsText();
+    int n = 0;
+    for (size_t p = many.find("    hook "); p != std::string::npos; p = many.find("    hook ", p + 1)) n++;
+    CHECK_EQ(n, 25); CHECK(has(many, "    (more hooks are not listed)\n"));
+    other->stubHooks = {{"PlayerObject::collidedWithObject", true}, {"MenuLayer::init", true}, {"GJBaseGameLayer::processCommands", false}};
 }
 
 static void testProbeRealRecorderKeepsItsWindowAndTheTicksBeforeADeath() {
@@ -1352,6 +1401,7 @@ static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdopts
     auto& S = G::State::get();
     auto dir = scratchDir("gdfwr_trace_probe_test");
     G::probeSetAdopted(4242, 0);
+    G::probeSetFocus(4242, 0);
     S.probe.autoFocus = -1;
     geode::Mod::stubStrings()["silent-step-mode"] = "update";
     geode::Mod::stubStrings()["silent-frame-shape"] = "auto";
@@ -1373,6 +1423,7 @@ static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdopts
             CHECK(job.finished() && job.nothingMeasured());
             CHECK(has(job.message(), "tried in two ways and neither follows the real playback"));
             CHECK_EQ(S.probe.autoFocus, 150);                                                          // where the silent replay first differed: the next recording of the real playback looks there
+            CHECK_EQ(G::probeFocusFor(4242), 150);                                                     // v0.4.11: and the tick is saved for this level (a restart of the game keeps it)
             CHECK(!job.probeFileName().empty());
             if (!job.probeFileName().empty()) text = slurp(std::filesystem::path("gdfwr") / job.probeFileName());
             bool adopted = false, firstDiff = false, equalLine = false;
@@ -1414,6 +1465,8 @@ static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdopts
             pumpJob(job);
             CHECK(job.finished() && !job.nothingMeasured());
             CHECK(job.fileRef().fw && job.fileRef().fw->header.setup.find("ADOPTED silent set-up 6") != std::string::npos);
+            CHECK_EQ(G::probeFocusFor(4242), 0);                                                       // v0.4.11: the baseline passed: the tick of the refusal is not needed any more
+            CHECK_EQ(S.probe.autoFocus, -1);
         }
         S.sim.end();
         S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
@@ -1476,6 +1529,22 @@ static void testTheRealRecorderTakesASecondWindowAroundOneTick() {
     geode::Mod::stubInts()["probe-focus-tick"] = 400;
     G::probeRealArm();
     CHECK_EQ(S.probe.focus, 400);
+    // v0.4.11: the tick of a refused analysis of THIS level is remembered (it is saved: it survives a restart of the game, S.probe.autoFocus does not); the setting and the one in memory win
+    S.probe.autoFocus = -1;
+    geode::Mod::stubInts()["probe-focus-tick"] = 0;
+    G::probeSetFocus(77, 520);
+    CHECK_EQ(G::probeFocusFor(77), 520); CHECK_EQ(G::probeFocusFor(78), 0);                       // per level
+    G::probeRealArm();
+    CHECK(S.probe.focus == 520 && S.probe.ffrom == 515 && S.probe.fto == 526);
+    CHECK(has(S.probe.text, "Second window (focus) of ticks 515 to 526 around tick 520 (the tick at which the silent replay first differed from the real playback in a refused analysis of this level (remembered))"));
+    S.probe.autoFocus = 650; G::probeRealArm(); CHECK_EQ(S.probe.focus, 650);
+    geode::Mod::stubInts()["probe-focus-tick"] = 400; G::probeRealArm(); CHECK_EQ(S.probe.focus, 400);
+    geode::Mod::stubInts()["probe-focus-tick"] = 0; S.probe.autoFocus = -1;
+    G::probeSetFocus(77, 0);                                                                     // cleared: no second window again
+    CHECK_EQ(G::probeFocusFor(77), 0);
+    G::probeRealArm();
+    CHECK(S.probe.armed && S.probe.focus == -1);
+    G::probeSetFocus(77, -5); CHECK_EQ(G::probeFocusFor(77), 0);                                 // a negative tick is no tick
     geode::Mod::stubInts()["probe-focus-tick"] = 3;                                               // near the start the window does not go below tick 0
     G::probeRealArm();
     CHECK(S.probe.focus == 3 && S.probe.ffrom == 0 && S.probe.fto == 9);
@@ -1630,6 +1699,7 @@ int main() {
     testTheClockIsReadEvery64TicksAndEveryCallMovesTheRunOn();
     testRepeatsAreOnlyDroppedWhenTheOptionIsOnAndTheLevelHasNoRandomTrigger();
     testProbeDumpHasTheCollisionMachineryAndLeavesOutTheRest();
+    testProbeModsTextListsTheModsAndTheHooksOfTheOtherOnes();
     testProbeRealRecorderKeepsItsWindowAndTheTicksBeforeADeath();
     testProbeFindsTheSetUpThatReproducesARealDeath();
     testProbeAdoptionRespectsItsSettingAndNeverAdoptsWithoutARealDeath();
