@@ -430,6 +430,7 @@ std::vector<std::filesystem::path> writeTraceFiles(gdfwr::TraceReport const& r, 
     items.push_back({std::string("_trace-compare") + (tagged ? tag : "") + ".csv", &r.compareCsv});
     items.push_back({std::string("_trace-variables") + (tagged ? tag : "") + ".csv", &r.variablesCsv});   // v0.4.12: the hidden values that differ, tick by tick
     if (!tagged) items.push_back({"_trace-frames.csv", &r.framesCsv});                                    // v0.4.12: the display frames of the real playback (dt, steps)
+    if (!tagged) items.push_back({"_trails.svg", &r.trailsSvg});   // v0.4.12: the green / red paths as a picture, for the cases where the game's own screen is not the place to look
     for (Item const& it : items) {
         if (it.text->empty()) continue;
         auto path = dir / (base + it.suffix);

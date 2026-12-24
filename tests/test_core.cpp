@@ -2290,3 +2290,20 @@ TEST(trail_views_contain_the_points_and_enlarge_a_tiny_gap) {
     auto nothing = trailFitTicks(m, 100000, 200000, W, H, M);                   // no point in the range: the whole view
     CHECK(std::fabs(nothing.scale - all.scale) < 1e-6f);
 }
+
+TEST(trails_svg_is_one_picture_with_both_paths_the_marks_and_the_legend) {
+    auto real = trailRealSeries(1200);
+    std::vector<Sample> sim = real.s;
+    for (int t = 668; t < 1200; t++) sim[size_t(t)].y1 += 0.5f * float(t - 667);
+    auto m = buildTrails(sim, real, 569, 569);
+    auto svg = trailsSvg(m);
+    CHECK(svg.rfind("<svg ", 0) == 0); CHECK(svg.find("</svg>") != std::string::npos);
+    size_t lines = 0, pos = 0;
+    while ((pos = svg.find("<polyline", pos)) != std::string::npos) { lines++; pos++; }
+    CHECK_EQ(lines, size_t(4));                                                  // two views, a green and a red line in each
+    CHECK(svg.find("#26f23c") != std::string::npos); CHECK(svg.find("#ff2626") != std::string::npos);
+    CHECK(svg.find("#ffe619") != std::string::npos);                             // the first position difference
+    CHECK(svg.find("GREEN = real playback") != std::string::npos); CHECK(svg.find("tick 668") != std::string::npos);
+    CHECK(svg.find("&&") == std::string::npos);
+    CHECK(trailsSvg(TrailModel{}).empty());                                      // no trails, no picture
+}

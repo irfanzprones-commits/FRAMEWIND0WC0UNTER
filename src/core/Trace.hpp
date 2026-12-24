@@ -260,6 +260,7 @@ struct TraceReport {
     std::vector<std::string> result;   // for the result screen
     std::vector<std::string> log;      // everything, one Geode log line each
     std::string callsCsv, compareCsv;  // the numbers (empty unless compared)
+    std::string trailsSvg;   // v0.4.12: filled by the game side (core/Overlay.hpp trailsSvg) when trails exist; written as _trails.svg
     std::string variablesCsv, framesCsv;   // v0.4.12: the hidden values that differ (empty when none), and the display frames of the real playback
     int visibleFirst = -1;             // v0.4.12: earliestVisibleDifference() (-1 = none, or no comparison)
     std::string headline;              // one line

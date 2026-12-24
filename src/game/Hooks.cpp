@@ -8,6 +8,7 @@
 
 #include "game/Bridge.hpp"
 #include "game/Jobs.hpp"
+#include "game/Overlay.hpp"
 #include "game/Probe.hpp"
 #include "ui/Overlays.hpp"
 #include "ui/Panel.hpp"
@@ -217,6 +218,7 @@ class $modify(GdfwrPlayLayer, PlayLayer) {
     // Leaving the level ends the session: it becomes a PARTIAL recording and is saved (Part 1, 4.1).
     void onQuit() {
         auto& S = G::State::get();
+        G::overlayClear();   // v0.4.12: the trails of an analysis never outlive the level
         if (!S.sim.active) {
             G::stopReplay(nullptr, gdfwr::TraceEnd::Left);
             G::finishRecording(this, gdfwr::EndReason::Exit);
@@ -229,6 +231,7 @@ class $modify(GdfwrPlayLayer, PlayLayer) {
 class $modify(GdfwrPause, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
+        G::overlayClear();   // v0.4.12: the pause screen takes the trails away, so that the level can always be left (they are also in _trails.svg)
         // A round button on the LEFT side of the pause screen: v0.4.4 the "frame" button of the texture set; "FW" on the game's own green circle
         // when that picture cannot be loaded.
         CCNode* sprite = nullptr;

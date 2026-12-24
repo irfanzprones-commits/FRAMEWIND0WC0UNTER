@@ -323,14 +323,15 @@ void FwAnalysisJob::explainRefusal(gdfwr::fw::BaselineFailure const& f) {
     m_report = makeTraceReport(m_file, m_sim->lastFullRun());
     m_haveReport = true;
     // v0.4.12: the silent replay is not the real playback: both paths are drawn on screen, green = real playback, red = silent replay (setting "show-diff-overlay")
-    if (m_report.compared && Mod::get()->getSettingValue<bool>("show-diff-overlay")) {
+    if (m_report.compared) {
         auto const& run = m_sim->lastFullRun();
         auto const real = gdfwr::tickSeries(State::get().trace);
         const auto vc = gdfwr::compareVariables(run.samples, real);
         const auto model = gdfwr::buildTrails(run.samples, real, m_report.visibleFirst, gdfwr::earliestVariableTick(vc));
-        if (gdfwr::trailsNeeded(model) && m_pl) {
-            overlayShow(m_pl, model);
-            log::info("GDFWR-TRACE the trails of the real playback (green) and the silent replay (red) are drawn on the screen: first position difference at tick {}, earliest visible difference at tick {}, earliest hidden difference at tick {}, drawn to tick {}.",
+        if (gdfwr::trailsNeeded(model)) {
+            m_report.trailsSvg = gdfwr::trailsSvg(model);   // _trails.svg next to the recordings: the same picture outside the game
+            if (m_pl && Mod::get()->getSettingValue<bool>("show-diff-overlay")) overlayShow(m_pl, model);
+            log::info("GDFWR-TRACE the trails of the real playback (green) and the silent replay (red): first position difference at tick {}, earliest visible difference at tick {}, earliest hidden difference at tick {}, drawn to tick {}.",
                       model.firstDiff, model.firstVisible, model.firstHidden, model.lastTick);
         }
     }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 
+
 using namespace geode::prelude;
 
 namespace gdfwr::game {
@@ -74,6 +75,14 @@ void drawView(CCDrawNode* d, gdfwr::TrailModel const& m, gdfwr::TrailView v, int
     drawLine(d, m.silent, from, to, lineR, kRed, map);
     drawMarks(d, m, lineR * 3.f, map);
 }
+// The Close button of the panel (its target must outlive the panel: one object for the whole session)
+struct CloseTarget : cocos2d::CCObject {
+    void onClose(cocos2d::CCObject*) { overlayClear(); }
+};
+CloseTarget* closeTarget() {
+    static CloseTarget* t = [] { auto* o = new CloseTarget; o->retain(); return o; }();
+    return t;
+}
 }  // namespace
 
 void overlayClear() {
@@ -125,10 +134,17 @@ void overlayShow(PlayLayer* pl, gdfwr::TrailModel const& m) {
             panel->addChild(l, 1);
             y -= lineH;
         }
-        auto note = text("Red on green = the two agree. Dots: yellow = first position difference, white = first visible difference, cyan = first hidden value that differs. Gone at the next Replay / Analyze.", 0.3f,
+        auto note = text("Red on green = the two agree. Dots: yellow = first position difference, white = first visible difference, cyan = first hidden value that differs. Close button, the pause screen or the next Replay / Analyze removes it; the same picture is in _trails.svg.", 0.3f,
                          ccColor3B{170, 170, 170}, win.width - 2.f * margin);
         note->setPosition(CCPoint(margin, y));
         panel->addChild(note, 1);
+        // a Close button at the top right (it is also gone when the pause screen opens or the level is left)
+        auto menu = CCMenu::create();
+        menu->setPosition(CCPoint(0.f, 0.f));
+        auto close = CCMenuItemSpriteExtra::create(ButtonSprite::create("Close"), closeTarget(), menu_selector(CloseTarget::onClose));
+        close->setPosition(CCPoint(win.width - margin - 28.f, bottom + 14.f));
+        menu->addChild(close);
+        panel->addChild(menu, 5);
         pl->m_uiLayer->addChild(panel, 98);   // under the replay HUD (99)
         s_panel = panel;
     }

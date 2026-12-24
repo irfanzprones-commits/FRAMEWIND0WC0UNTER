@@ -126,4 +126,54 @@ std::vector<std::string> trailLegend(TrailModel const& m) {
     return v;
 }
 
+static std::string xmlEscape(std::string const& t) {
+    std::string o;
+    for (char c : t) {
+        if (c == '&') o += "&amp;";
+        else if (c == '<') o += "&lt;";
+        else if (c == '>') o += "&gt;";
+        else o += c;
+    }
+    return o;
+}
+
+static void svgView(std::string& o, TrailModel const& m, TrailView v, int from, int to, float x0, float y0, float w, float h, char const* title) {
+    o += sf("<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"%.1f\" fill=\"#111\" stroke=\"#888\"/>\n", double(x0), double(y0), double(w), double(h));
+    o += sf("<text x=\"%.1f\" y=\"%.1f\" fill=\"#fff\" font-size=\"14\">%s</text>\n", double(x0), double(y0 - 6.f), title);
+    auto X = [&](TrailPoint const& p) { return x0 + w * 0.5f + (p.x - v.cx) * v.scale; };
+    auto Y = [&](TrailPoint const& p) { return y0 + h * 0.5f - (p.y - v.cy) * v.scale; };   // the level's y goes up, the picture's down
+    auto line = [&](std::vector<TrailPoint> const& pts, char const* color, double width) {
+        std::string pl;
+        for (auto const& p : pts) if (p.tick >= from && p.tick <= to) pl += sf("%.2f,%.2f ", double(X(p)), double(Y(p)));
+        if (!pl.empty()) o += sf("<polyline fill=\"none\" stroke=\"%s\" stroke-width=\"%.1f\" points=\"%s\"/>\n", color, width, pl.c_str());
+    };
+    line(m.real, "#26f23c", 3.0);
+    line(m.silent, "#ff2626", 1.4);
+    auto dot = [&](std::vector<TrailPoint> const& pts, int tick, char const* color, double r) {
+        if (tick < from || tick > to) return;
+        for (auto const& p : pts)
+            if (p.tick == tick) { o += sf("<circle cx=\"%.2f\" cy=\"%.2f\" r=\"%.1f\" fill=\"%s\"/>\n", double(X(p)), double(Y(p)), r, color); return; }
+    };
+    if (m.firstHidden >= 0) dot(m.real, m.firstHidden, "#1ae6ff", 6);
+    if (m.firstVisible >= 0 && m.firstVisible != m.firstDiff) dot(m.real, m.firstVisible, "#ffffff", 5);
+    if (m.firstDiff >= 0) dot(m.silent, m.firstDiff, "#ffe619", 6);
+}
+
+std::string trailsSvg(TrailModel const& m) {
+    if (!m.valid) return {};
+    const float W = 1200, VW = 570, VH = 430, top = 30;
+    auto const legend = trailLegend(m);
+    const float H = top + VH + 20.f + 20.f * float(legend.size() + 2);
+    std::string o = sf("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" height=\"%.0f\" viewBox=\"0 0 %.0f %.0f\" font-family=\"monospace\">\n<rect width=\"100%%\" height=\"100%%\" fill=\"#222\"/>\n",
+                       double(W), double(H), double(W), double(H));
+    const int anchor = m.firstDiff >= 0 ? m.firstDiff : (m.firstVisible >= 0 ? m.firstVisible : (m.firstHidden >= 0 ? m.firstHidden : m.lastTick));
+    const int zoomFrom = std::max(0, std::min(anchor, m.firstVisible >= 0 ? m.firstVisible : anchor) - 60);
+    svgView(o, m, trailFitAll(m, VW, VH, 12.f), 0, m.lastTick, 10, top, VW, VH, sf("Real playback vs silent replay: ticks 0 to %d", m.lastTick).c_str());
+    svgView(o, m, trailFitTicks(m, zoomFrom, m.lastTick, VW, VH, 12.f), zoomFrom, m.lastTick, 20 + VW, top, VW, VH, sf("Enlarged: ticks %d to %d", zoomFrom, m.lastTick).c_str());
+    float y = top + VH + 24.f;
+    for (auto const& l : legend) { o += sf("<text x=\"10\" y=\"%.0f\" fill=\"#ddd\" font-size=\"13\">%s</text>\n", double(y), xmlEscape(l).c_str()); y += 20.f; }
+    o += sf("<text x=\"10\" y=\"%.0f\" fill=\"#aaa\" font-size=\"12\">green = real playback, red = silent replay (red on green = they agree). yellow = first position difference, white = first visible difference, cyan = first hidden value that differs.</text>\n</svg>\n", double(y));
+    return o;
+}
+
 }  // namespace gdfwr

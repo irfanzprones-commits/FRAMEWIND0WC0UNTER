@@ -48,4 +48,7 @@ TrailView trailFitTicks(TrailModel const& m, int from, int to, float w, float h,
 // The lines of the legend ("GREEN = real playback ...") and the one line about the divergence.
 std::vector<std::string> trailLegend(TrailModel const& m);
 
+// The same two views and the legend as ONE SVG picture (open it in any browser): written next to the recordings as _trails.svg, so nothing has to be photographed in the game.
+std::string trailsSvg(TrailModel const& m);
+
 }  // namespace gdfwr
