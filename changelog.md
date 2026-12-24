@@ -1,3 +1,15 @@
+# 0.4.13 - "Wave challenge 11": the silent replay's cube was turned by real screen frames between two slices of the analysis, and not at all in display frames
+**Not run in Geometry Dash** (Geode-free suite passes: core 4962 checks, view 500, analysis 80,476, adapter against a fake game 772, glue syntax check; the adapter suite also under ASan + UBSan).
+- **What the files of 2026-12-25 (0115) show.**
+  - *Known.* One update() call per tick with the per-tick clock: the icon turns 4 degrees per tick, except 52.5 degrees at tick 509. It leaves the slope with 292.5 degrees (real playback 239.9) and takes the wave portal at tick 669 (real 670).
+  - *Known.* The retry in display frames: the icon stays at 0 degrees (`actionClock` is not read by `stepFrame`, and Analyze never set `frameClock`). Same early portal.
+  - *Known.* The probe of the same Analyze ran the same set-up in one go (no slice limit): 244 degrees, equal to the real playback at all 1716 compared ticks.
+  - *Inferred.* The 48.5 extra degrees at tick 509 are the director's action manager running in a real frame (about 50 ms) between two slices. It explains why the same level passes or is refused by chance.
+- **Change 1: the level's actions are paused between two slices** (`holdGameActions` / `releaseGameActions`, public `pauseTarget` / `resumeTarget` on every node of the level that has a running action; the manager's target table cannot be read in this SDK).
+- **Change 2: display-frame stepping moves the game clock** by the recorded dt of each real frame before its steps (`SilentCfg::frameClock` 2, the probe's row 18), as the real scheduler does.
+- **Not changed.** The gate, its tolerance, the window rules.
+- **Results measured with 0.4.12 or earlier** could include trials in which a real frame turned the icon (they passed the baseline by luck of the slice boundaries). Run Analyze again.
+
 # 0.4.12 - the first value that differs on "Wave challenge 11" is the cube's ROTATION at tick 569, not the portal at 667-669; this version records the hidden state of the game next to it, names the earliest difference, adds set-ups that copy the game's clock order, and draws both paths (green = real, red = silent) when Analyze finds a mismatch
 **Not run in Geometry Dash** (Geode-free suite: core 4948 checks, view 500, analysis 80,476; the adapter suite against a fake game, 751 checks; the glue syntax check, now also without the optional hidden-state members; the core and adapter suites also under ASan + UBSan). Nothing here changes what the gate compares, a tolerance, or a rule; **nothing is adjusted to make the silent replay agree, and I do not know the cause yet.** Analyze on this macro is expected to refuse again; what changes is how much the refusal brings back.
 - **What the files of 2026-12-22 show (0.4.11, "Wave challenge 11", two real playbacks 00:39 and 00:43).**

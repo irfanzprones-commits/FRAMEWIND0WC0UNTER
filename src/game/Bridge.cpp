@@ -12,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 #include "Hidden.hpp"
 #include "core/Util.hpp"
@@ -155,6 +156,45 @@ struct ActionManagerAccess : cocos2d::CCActionManager {
         (am->*fn)(dt);
     }
 };
+
+// v0.4.13 (see Bridge.hpp). Only the public calls of cocos2d-x are used: the manager's table of targets cannot be read in the real SDK (the probe file of 2026-12-25 says so).
+namespace {
+std::vector<geode::Ref<cocos2d::CCNode>> s_heldActions;   // the nodes that holdGameActions paused; the Ref keeps one that leaves the level alive until it is released
+}
+
+void releaseGameActions() {
+    auto* dir = CCDirector::get();
+    auto* am = dir ? dir->getActionManager() : nullptr;
+    if (am)
+        for (auto& n : s_heldActions) am->resumeTarget(n.data());
+    s_heldActions.clear();
+}
+
+void holdGameActions(PlayLayer* pl) {
+    releaseGameActions();
+    auto* dir = CCDirector::get();
+    auto* am = dir ? dir->getActionManager() : nullptr;
+    if (!am || !pl) return;
+    // the whole level, and the players by name as well (pausing a node twice does no harm)
+    std::vector<cocos2d::CCNode*> stack{pl, pl->m_player1, pl->m_player2};
+    while (!stack.empty()) {
+        cocos2d::CCNode* node = stack.back();
+        stack.pop_back();
+        if (!node) continue;
+        [&](auto* n) {
+            bool running = true;
+            if constexpr (requires { n->numberOfRunningActions(); }) running = n->numberOfRunningActions() > 0;
+            if (running) {
+                am->pauseTarget(n);
+                s_heldActions.emplace_back(n);
+            }
+            if constexpr (requires { n->getChildren(); }) {
+                if (auto* children = n->getChildren())
+                    for (auto* c : CCArrayExt<cocos2d::CCNode*>(children)) stack.push_back(c);
+            }
+        }(node);
+    }
+}
 
 // v0.4.12: moves the director's action manager by `dt` seconds (the scheduler does this once per display frame, before the layer's update)
 static void advanceManager(double dt) {
@@ -820,7 +860,10 @@ std::string describeCfg(SilentCfg const& c, SilentCfg const& base) {
 std::string describeSetup() {
     auto& S = State::get();
     std::string t = std::string(S.stepMode == StepMode::Update ? "update() stepping" : "processCommands() stepping") + (S.stepKick ? " + start kick" : "");
-    for (int i : {0, 1, 2, 3, 5}) t += "; " + describeKnob(i, knobValue(S.cfg, i));
+    for (int i : {0, 1, 2, 3, 5}) {
+        if (i == 1 && S.frameMode && S.cfg.frameClock != 0) continue;   // v0.4.13: in display frames the recorded frame times move the clock (said below), not the per-tick knob
+        t += "; " + describeKnob(i, knobValue(S.cfg, i));
+    }
     if (auto p = describeProbeKnobs(S.cfg, nullptr); !p.empty()) t += "; " + p;   // v0.4.4: only when a set-up of the probe is in use (an adopted one)
     if (S.frameMode) {   // v0.4.9
         const int first = S.frameShape.empty() ? 1 : int(S.frameShape.front());

@@ -51,6 +51,10 @@ struct FakeGame : PlayLayer {
     float framePortalX = -1.f;              // v0.4.9: a ship portal that only takes effect once the game's PER-update() bookkeeping (activeX, set at the end of every update() call) has seen the
                                             // player at or beyond it: with one step per update() call that is the next step, in a display frame of 4 steps up to 4 steps later (Wave challenge 11)
     float activeX = 0;
+    int spinPortalTick = -1;                // v0.4.13: a ship portal that the cube touches one tick LATER when its spinning icon has turned 200..260 degrees (a rotated hit box against a
+    int spinStartTick = 40;                 // rotated portal). The icon spins from spinStartTick at 960 degrees per second of the game's ACTION MANAGER, not of the physics
+    cocos2d::CCNode icon;
+    int spinShipTick = -1;                  // the tick at which the portal was taken in this run
     int updateCalls = 0;
     std::vector<double> mgrAtUpdate;        // v0.4.12: the seconds the game's action manager had been moved by when each update() call began
     int killIfShipAtTick = -1;              // v0.4.10: the player dies in the step of this tick if it is a ship by then (one step per update() call: the portal came earlier, so it is; in display frames not yet)
@@ -88,6 +92,7 @@ struct FakeGame : PlayLayer {
         m_attempts++; level.m_attempts = level.m_attempts.value() + 1; labelShows = m_attempts;   // v0.4.6: the game counts an attempt for EVERY restart
 #endif
         x = 0; tick = 0; lastPress = -1000; activeX = 0; listRebuilt = false;
+        icon.m_actionElapsed = 0; icon.m_runningActions = 0; spinShipTick = -1;
         m_damageVerified = false;                           // v0.4.5: the real game starts every run unverified
         m_gameState.m_levelTime = 0;
         m_started = true;
@@ -131,9 +136,14 @@ struct FakeGame : PlayLayer {
         if (tick == shipAtTick) p1.m_isShip = true;
         if (framePortalX >= 0.f && activeX >= framePortalX) p1.m_isShip = true;   // v0.4.9: seen by the bookkeeping of an earlier update() call
         if (tick == flipAtTick) p1.m_isUpsideDown = true;
+        if (spinPortalTick >= 0 && tick == spinStartTick) { icon.m_runningActions = 1; icon.m_actionElapsed = 0; }
+        if (spinPortalTick >= 0 && !p1.m_isShip && tick >= spinPortalTick) {
+            const double turned = icon.m_actionElapsed * 960.0;
+            if (tick > spinPortalTick || turned < 200.0 || turned > 260.0) { p1.m_isShip = true; spinShipTick = tick; }
+        }
         if (tick == dualAtTick) { m_gameState.m_isDualMode = true; m_player2 = &p2; p2.m_isBall = true; p2.setPositionX(x); p2.setPositionY(20); }
         m_gameState.m_levelTime += (clockChangeTick >= 0 && tick >= clockChangeTick) ? 2.0 / 240.0 : 1.0 / 240.0;
-        p1.setPositionX(x); p1.setPositionY(float(std::min(tick - lastPress, 20)) + ((framePortalX >= 0.f && p1.m_isShip) ? 50.f : 0.f) + ((liftUnlessRebuiltFrom >= 0 && tick >= liftUnlessRebuiltFrom && !listRebuilt) ? 30.f : 0.f)); p1.m_yVelocity = 0;   // (v0.4.9: the ship portal of the display-frame tests lifts the player: the run differs in its samples, not only in its route)
+        p1.setPositionX(x); p1.setPositionY(float(std::min(tick - lastPress, 20)) + (((framePortalX >= 0.f || spinPortalTick >= 0) && p1.m_isShip) ? 50.f : 0.f) + ((liftUnlessRebuiltFrom >= 0 && tick >= liftUnlessRebuiltFrom && !listRebuilt) ? 30.f : 0.f)); p1.m_yVelocity = 0;   // (v0.4.9: the ship portal of the display-frame tests lifts the player: the run differs in its samples, not only in its route)
         if (endFlag && x >= portalX) m_levelEndAnimationStarted = true;
     }
     void processCommands(float, bool, bool) override { G::simPre(this, tick); step(); G::simPost(this); }   // simPre / simPost: what the processCommands hook of the mod does
@@ -1834,6 +1844,99 @@ static void testResumingDuringAPlaybackPutsTheMacrosHoldBack() {
     S.replay = G::ReplayState{};
 }
 
+// ---- v0.4.13: the game's own actions and the real frames that pass while an analysis is under way ------------------------------------------------------------------------------
+static void testTheLevelsActionsAreHeldBetweenSlicesAndOnlyThose() {
+    FakeGame g;
+    cocos2d::CCNode layer, deep, still, outside;
+    for (auto* n : {&deep, &outside, &g.icon}) n->m_runningActions = 1;
+    layer.m_children.m_items = {&deep, &still};
+    g.m_children.m_items = {&layer};
+    g.p1.m_children.m_items = {&g.icon};
+    G::holdGameActions(&g);
+    CHECK(deep.m_actionsPaused && g.icon.m_actionsPaused);        // below the level, and below the player
+    CHECK(!still.m_actionsPaused && !outside.m_actionsPaused);    // nothing running / not part of the level (the progress window lives in the scene)
+    G::holdGameActions(&g);                                       // twice in a row does no harm
+    CHECK(deep.m_actionsPaused);
+    G::releaseGameActions();
+    CHECK(!deep.m_actionsPaused && !g.icon.m_actionsPaused);
+    G::releaseGameActions();
+}
+
+// Wave challenge 11, 2026-12-25: the same macro passed in the real game and was refused by Analyze, or not, depending on where the analysis happened to give a frame back. Here a
+// real frame of 50 ms (48 degrees of the icon) passes between two slices, as the director runs it. The real playback steps in frames and the manager moves before each.
+static void testRealFramesBetweenSlicesDoNotChangeTheSilentReplay() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_hold_job_test");
+    auto* am = cocos2d::CCDirector::get()->getActionManager();
+    geode::Mod::stubStrings()["silent-step-mode"] = "update";
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    const auto file = jobFile(1100);
+    const auto shape = frameShape34();
+    RealTrace real;
+    {
+        Rig r; r.game.spinPortalTick = 100;
+        cocos2d::CCActionManager::animated() = {&r.game.icon};
+        useUpdateStepping(r);
+        S.trace = RealTrace{};
+        S.frameShape = shape; S.frameDefault = 4;
+        r.sim.useFrameShape(true);
+        S.cfg.frameClock = 2;                                  // the real game: the manager moves once per display frame, before its steps
+        auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+        CHECK(rep.end == F::Termination::LevelEnd);
+        CHECK_EQ(r.game.spinShipTick, 101);                    // the portal is one tick late, because the icon has turned
+        real.begin(file.macro.macroHash, file.level.levelId, file.level.name, 2);
+        size_t g = 0; int left = shape[0];
+        for (int t = 0; t <= rep.endTick; t++) {
+            const bool last = --left == 0;
+            int idx = real.beginCall(t, double(t), 1.f / 240.f, 1.f, last ? TraceFlag::LastTick : uint8_t(0), rep.samples[size_t(t)]);
+            real.endCall(idx, double(t));
+            if (last && g + 1 < shape.size()) left = shape[++g];
+        }
+        real.finish(TraceEnd::Completed);
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false; S.cfg = {};
+    }
+    struct Case { char const* name; bool perTickClock; char const* frames; bool wantRetry; };
+    const Case cases[] = {
+        {"one update() per tick, game clock per tick (an adopted set-up 1)", true, "off", false},
+        {"default settings: the first try fails, the display frames with the recorded frame clock pass", false, "auto", true},
+        {"display frames from the start", false, "always", false},
+    };
+    for (auto const& c : cases) {
+        geode::Mod::stubStrings()["silent-frame-shape"] = c.frames;
+        geode::Mod::stubBools()["silent-action-clock"] = c.perTickClock;
+        FakeGame game; game.spinPortalTick = 100;
+        cocos2d::CCActionManager::animated() = {&game.icon};
+        game.p1.m_children.m_items = {&game.icon};
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        S.trace = real;
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 0.0;                                   // every frame's budget is used up at once: the runs are cut into many slices
+        int realFrames = 0;
+        {
+            G::FwAnalysisJob job(&game, file, st);
+            while (!job.pump(0.0) && realFrames < 2000000) { am->update(0.05f); realFrames++; }
+            CHECK(job.finished());
+            CHECK(realFrames > 20);
+            if (job.nothingMeasured()) std::printf("  refused (%s): %s\n", c.name, job.message().c_str());
+            CHECK(!job.nothingMeasured());
+            bool retried = false;
+            for (auto const& l : job.proofLines()) if (l.find("With one update() call per tick the silent replay did not equal") != std::string::npos) retried = true;
+            CHECK(retried == c.wantRetry);
+        }
+        CHECK(!game.icon.m_actionsPaused);                     // nothing stays frozen when the job is gone
+        S.sim.end();
+        S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false;
+    }
+    cocos2d::CCActionManager::animated().clear();
+    geode::Mod::stubStrings()["silent-step-mode"] = "auto";
+    geode::Mod::stubStrings()["silent-frame-shape"] = "";
+    geode::Mod::stubBools()["silent-action-clock"] = false;
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    S.trace = RealTrace{};
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     testEnvironment();
     testPlatformerIsRefusedBeforeAnyRestart();
@@ -1880,6 +1983,8 @@ int main() {
     testForeignButtonChangesAreDroppedWhileTheGameIsOurs();
     testTheAnalysisFeedsItsInputsAsOwnButtonsAndTheGameLockCountsTheDroppedOnes();
     testResumingDuringAPlaybackPutsTheMacrosHoldBack();
+    testTheLevelsActionsAreHeldBetweenSlicesAndOnlyThose();
+    testRealFramesBetweenSlicesDoNotChangeTheSilentReplay();
     std::printf("\n%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -59,6 +59,13 @@ struct FrameRun {
     double clockBefore = 0, clockAfter = 0;   // the level clock (seconds) around the update() call
 };
 void stepFrame(PlayLayer* pl, FrameRun& fr);
+// v0.4.13. THE GAME'S ACTIONS WAIT BETWEEN TWO SLICES OF AN ANALYSIS. An analysis simulates for some milliseconds, gives the frame back to the game, and goes on in the next one. The
+// director moves every running cocos action once per REAL frame, so those frames turned the cube's icon in the middle of a silent run, by as much time as the frame took. That rotation
+// becomes the cube's rotation when it leaves a slope, which turns its hit box and decides on which tick a rotated portal is touched (Wave challenge 11: the icon turned 4 degrees in
+// every tick and 52.5 in the one in which a real frame fell; the same macro passed or was refused by chance). holdGameActions pauses the actions of the level's nodes,
+// releaseGameActions lets them run again. Inside a slice the director does not run, so only the mod's own clock moves them.
+void holdGameActions(PlayLayer* pl);
+void releaseGameActions();
 // The processCommands hook calls this after the game's own step of OUR OWN run (the counterpart of simPre): it completes the FrameTick of the step that just ran.
 void simPost(PlayLayer* pl);
 // v0.3.7: did the last stepTick() NOT take exactly one 1/240 s physics step? Only decided where the game's level clock proves it (State::stepClockOk): a

@@ -35,7 +35,9 @@ public:
     // keeps part of its bookkeeping per update() call, so the two differ where that matters (Wave challenge 11: a wave portal 3 ticks apart); the baseline gate still decides whether
     // this replay equals the real playback. canFrame() = there is a shape to copy and the game is stepped with update(); useFrameShape() asks for it (it takes effect where canFrame()).
     bool canFrame() const;
-    void useFrameShape(bool on);
+    // v0.4.13: gameClock = a run in display frames also gives the director's action manager the recorded dt of each real frame before the frame's steps, as the real game does
+    // (SilentCfg::frameClock 2). Without it nothing moved the game's actions in display frames, so the cube left a slope with another rotation than in the real playback.
+    void useFrameShape(bool on, bool gameClock = false);
     bool framed() const { return m_wantFrames && canFrame(); }
 
 private:
@@ -59,6 +61,7 @@ private:
     void startRun(gdfwr::fw::TrialRequest const& rq);
     gdfwr::fw::TrialReport finish(gdfwr::fw::TrialRequest const& rq);
     void noteRoute(int tick, RouteSnapshot const& cur);
+    void applyGameClock();   // v0.4.13
     bool stepNextFrame(gdfwr::fw::TrialRequest const& rq, int t);   // v0.4.9: false = the run is over (rep filled: Invalid)
 
     PlayLayer* m_pl;
@@ -71,6 +74,7 @@ private:
     int m_sliceTicks = 0;
     SilentRunFacts m_facts;
     bool m_wantFrames = false;   // v0.4.9
+    bool m_gameClock = false;    // v0.4.13
 };
 
 }  // namespace gdfwr::game

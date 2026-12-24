@@ -11,7 +11,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDFWR VERSION 0.4.12)
+project(GDFWR VERSION 0.4.13)
 # The pre-release tag (project() only takes numbers); mod.json says "v<number><tag>" and tests/syntax_check.sh checks that both agree. Empty = a release.
 set(GDFWR_VERSION_TAG "-alpha.1")
 

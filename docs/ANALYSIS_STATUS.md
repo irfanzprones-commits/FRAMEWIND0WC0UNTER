@@ -10,6 +10,11 @@ The environment this was built in had a C++ compiler only: no Geode SDK, no CMak
 
 ## 0. What 0.4.12, 0.4.11, 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
 
+### 0.4.13: real frames between slices turned the cube; display frames never moved the game clock (not run in the game)
+- **Proven by the owner's files of 2026-12-25:** icon rotation 4 degrees per tick except 52.5 at tick 509 (first try), 0 throughout (display-frame retry), 244 and equal to the real playback at all 1716 ticks (the probe, no slice limit). Real playback 239.918 = 15 recorded frames of 0.0166609958 s at 960 degrees per second.
+- **TESTED (fake game):** holding only the level's actions, and a portal that depends on the icon's angle with real frames between slices; the test fails with either change removed.
+- **NOT verified:** `pauseTarget` / `resumeTarget` / `numberOfRunningActions` behaving as cocos2d-x documents them in the real game; the display-frame clock in the real game (only computed from the recorded dts).
+
 ### 0.4.12: the first difference on "Wave challenge 11" is the cube's rotation at the slope exit (tick 569); hidden-state recording, clock-order probe rows, trail overlay (not run in the game)
 - **Proven by the owner's files of 2026-12-22 (0.4.11):** two real playbacks of the macro are byte-identical in every trace column; the first value that differs between silent and real is the rotation at tick 569 (real 255.913, silent without clock 0.000, probe row with clock 264.000, Analyze's clock-on run 311.5538), before any position or speed difference.
 - **Computed, not observed:** rotated cube box against the rotated portal box makes the portal one step earlier / later (667-669), which gives the wave and the halved vertical speed.

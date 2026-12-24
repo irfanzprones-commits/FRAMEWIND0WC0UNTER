@@ -47,6 +47,8 @@ public:
     void setPositionY(float v) { m_py = v; }
     CCPoint getPosition() { return {m_px, m_py}; }
     CCNode* getParent() { return nullptr; }
+    bool m_actionsPaused = false;   // v0.4.13: CCActionManager::pauseTarget / resumeTarget
+    double m_actionElapsed = 0;     // v0.4.13: how far the manager has moved this node's actions (only for nodes a test registers)
 #ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
     CCArray* getChildren() { return m_children.m_items.empty() ? nullptr : &m_children; }   // v0.4.12 (optional): the census of the player's nodes
     unsigned numberOfRunningActions() { return m_runningActions; }
@@ -124,7 +126,13 @@ class CCScene : public CCNode {};
 class CCActionManager {
 public:
     virtual ~CCActionManager() = default;
-    virtual void update(float dt) { updates()++; time() += double(dt); }
+    virtual void update(float dt) {
+        updates()++; time() += double(dt);
+        for (auto* n : animated()) if (!n->m_actionsPaused) n->m_actionElapsed += double(dt);
+    }
+    static std::vector<CCNode*>& animated() { static std::vector<CCNode*> v; return v; }   // v0.4.13: the nodes with an action that a test watches
+    void pauseTarget(CCObject* t) { static_cast<CCNode*>(t)->m_actionsPaused = true; }
+    void resumeTarget(CCObject* t) { static_cast<CCNode*>(t)->m_actionsPaused = false; }
     static long& updates() { static long n = 0; return n; }
     static double& time() { static double t = 0; return t; }   // v0.4.12: the seconds the manager was moved by (tests)
 #ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS

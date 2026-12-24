@@ -127,7 +127,7 @@ void FwAnalysisJob::planFrames() {
     if (S.trace.end == gdfwr::TraceEnd::Died) return;                                              // a real death is handled by the probe, not by this
     S.frameShape = gdfwr::frameShapeOf(S.trace);
     S.frameDefault = gdfwr::frameShapeDefault(S.frameShape);
-    m_sim->useFrameShape(m_set.frameShape == "always");
+    m_sim->useFrameShape(m_set.frameShape == "always", true);
 }
 
 // v0.4.10: which refusals of the baseline mean "the silent replay left the path of the real playback". 0.4.9 only knew the first one; the report that came back (Wave challenge 11,
@@ -151,7 +151,7 @@ bool FwAnalysisJob::retryWithFrames() {
     m_haveFirstRun = !m_firstRun.samples.empty();
     log::info("GDFWR: the silent replay (one update() call per tick) does not follow the real playback ({}: {}). Trying again in the display frames of the real playback ({} ticks per update() call).",
               f->code, f->message, State::get().frameDefault);
-    m_sim->useFrameShape(true);
+    m_sim->useFrameShape(true, true);
     m_engine = makeEngine();
     return true;
 }
@@ -170,21 +170,27 @@ void FwAnalysisJob::showWorld() {
     m_hiddenLayer->release();
     m_hiddenLayer = nullptr;
 }
-FwAnalysisJob::~FwAnalysisJob() { showWorld(); }
+FwAnalysisJob::~FwAnalysisJob() {
+    releaseGameActions();
+    showWorld();
+}
 
 bool FwAnalysisJob::pump(double budgetMs) {
     if (m_finished) return true;
+    releaseGameActions();   // v0.4.13: they were held while real frames went by
     // v0.4.7: at least `minSliceMs` of the frame, however little the caller offers (the old floor was 1 ms; the progress window asks for 8 to 40 ms)
     const double until = nowMs() + std::max(m_set.minSliceMs, budgetMs);
     m_sim->setSliceDeadline(until);                   // a run that has used up this frame answers `pending` and goes on in the next one
     for (;;) {
         if (!m_engine->step()) {
-            if (retryWithFrames()) { if (nowMs() >= until) return false; continue; }   // v0.4.9
+            if (retryWithFrames()) { if (nowMs() >= until) break; continue; }   // v0.4.9
             finalize();
             return true;
         }
-        if (nowMs() >= until) return false;
+        if (nowMs() >= until) break;
     }
+    holdGameActions(m_pl);   // v0.4.13: the frame goes back to the game; its actions must not move until the next slice
+    return false;
 }
 
 void FwAnalysisJob::cancel() {

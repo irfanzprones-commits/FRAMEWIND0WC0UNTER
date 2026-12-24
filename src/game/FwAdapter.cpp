@@ -52,6 +52,7 @@ gdfwr::fw::EnvironmentInfo RealEngineSimulator::environment() {
     m_portalX = endPortalX(m_pl);
     e.stepMode = S.stepMode == StepMode::Update ? "update" : "direct";
     State::get().frameMode = m_wantFrames && canFrame();   // v0.4.9: before the set-up is described
+    applyGameClock();
     e.setup = describeSetup();
     e.hashCoverage = "player-core-v1: x, y, y-velocity, speed, gravity, 12 state flags and the held button of each player; dual mode; time warp";
     e.routeCoverage = "player-state transitions only: mode (the mode each player starts in is listed first), gravity side, direction, mirror, speed, dual mode, time warp (no orb, pad, portal-object or trigger hooks)";
@@ -164,10 +165,16 @@ bool RealEngineSimulator::canFrame() const {
     return !S.frameShape.empty() && S.stepMode == StepMode::Update && S.stepOwnClock && m_probe.moved;
 }
 
-void RealEngineSimulator::useFrameShape(bool on) {
+void RealEngineSimulator::applyGameClock() {
+    if (m_gameClock) State::get().cfg.frameClock = framed() ? 2 : 0;
+}
+
+void RealEngineSimulator::useFrameShape(bool on, bool gameClock) {
     m_wantFrames = on;
+    m_gameClock = gameClock;
     if (m_envReady) {
         State::get().frameMode = framed();
+        applyGameClock();
         m_env.setup = describeSetup();
     }
 }
