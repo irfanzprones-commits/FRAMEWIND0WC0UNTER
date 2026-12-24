@@ -8,7 +8,14 @@ This is the honest ledger of the rebuild described in `ANALYSIS_AUDIT.md`; secti
 
 The environment this was built in had a C++ compiler only: no Geode SDK, no CMake, no network, no game. Everything below is read in that light.
 
-## 0. What 0.4.11, 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+## 0. What 0.4.12, 0.4.11, 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
+
+### 0.4.12: the first difference on "Wave challenge 11" is the cube's rotation at the slope exit (tick 569); hidden-state recording, clock-order probe rows, trail overlay (not run in the game)
+- **Proven by the owner's files of 2026-12-22 (0.4.11):** two real playbacks of the macro are byte-identical in every trace column; the first value that differs between silent and real is the rotation at tick 569 (real 255.913, silent without clock 0.000, probe row with clock 264.000, Analyze's clock-on run 311.5538), before any position or speed difference.
+- **Computed, not observed:** rotated cube box against the rotated portal box makes the portal one step earlier / later (667-669), which gives the wave and the halved vertical speed.
+- **Not proven / unknown:** which game member or code gives the exit rotation; whether the director's action manager, the player's `GJActionManager`, a slope member or history is responsible. The 0.4.12 rows 16-25 and the hidden-value table are built to decide this; none of it has run in the game.
+- **Changed (measuring and display only):** `record-hidden-state` (about 115 named values and chunk hashes per tick in the trace), `_trace-variables.csv`, `_trace-frames.csv`, real-vs-real check, probe rows 16-25, focus tick = earliest visible difference, `show-diff-overlay` (green real / red silent). The gate is unchanged.
+- **A risk to know about:** the chunk hashing and the raw word dump read the player object's memory up to `sizeof(PlayerObject)` of the SDK (capped at 5120 bytes); they write nothing, but are only as right as the SDK's size.
 
 ### 0.4.11: the first difference on "Wave challenge 11" is the wave portal one physics step later; more measuring, no behaviour change (not run in the game)
 - **Proven by the owner's files of 2026-12-20 (0.4.10, "Wave challenge 11"):** the 0.4.10 retry ran and both ways were refused; the silent replay in the display frames of the real playback equals the one-update()-per-tick replay at every tick where both exist (x, y, vertical speed of player 1; ticks 0 to 1716), and all 16 set-ups of the probe's table (the one Analyze used and 15 others) first differ from the real playback at tick 669 in the same way (vertical speed -3.4880 against -6.9760, same position). The difference is the mode change of the wave portal (object 660 at (735, 270)), taken one step earlier by the silent replay; the real player is then 0.5708 lower until tick 872 and equal again afterwards. **So the grouping of update() calls (the 0.4.9 explanation) is refuted for this macro.**

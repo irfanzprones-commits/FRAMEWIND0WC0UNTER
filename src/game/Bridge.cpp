@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "Hidden.hpp"
 #include "core/Util.hpp"
 
 using namespace geode::prelude;
@@ -155,12 +156,42 @@ struct ActionManagerAccess : cocos2d::CCActionManager {
     }
 };
 
-static void advanceActionClock() {
+// v0.4.12: moves the director's action manager by `dt` seconds (the scheduler does this once per display frame, before the layer's update)
+static void advanceManager(double dt) {
     auto& S = State::get();
-    S.actionTicks++;
+    if (!(dt > 0.0)) return;
+    S.actionTime += dt;
     auto* dir = CCDirector::get();
     if (!dir) return;
-    if (auto* am = dir->getActionManager()) ActionManagerAccess::tick(am, float(kStep));
+    if (auto* am = dir->getActionManager()) ActionManagerAccess::tick(am, float(dt));
+}
+static void advanceActionClock() {
+    State::get().actionTicks++;
+    advanceManager(kStep);
+}
+// v0.4.12: the real playback's display frames, copied from its trace when a frame-clock set-up needs them (only when the trace changed).
+static void frameClockPrepare() {
+    auto& S = State::get();
+    const size_t key = S.trace.calls.size() * 1000003u + S.trace.frameDt.size() + size_t(S.trace.macroHash);
+    if (key == S.frameClockKey && S.frameClockKey != 0) return;
+    S.frameClockKey = key;
+    S.frameDts = S.trace.frameDt;
+    S.groupFrame = gdfwr::frameOfGroups(S.trace);
+}
+// The time that the real game gave the manager up to and including the display frame of this group: the dt of every frame since the last group, this one included.
+// mode 1: 1/60 s per frame, 2 and 3: the recorded dt. Frames beyond the recorded ones count as the last recorded dt (1/60 s without any).
+static double frameClockTime(int mode, size_t group) {
+    auto& S = State::get();
+    uint32_t to = group < S.groupFrame.size() ? S.groupFrame[group] : S.framePos;
+    if (to < S.framePos) to = S.framePos;
+    double t = 0;
+    for (uint32_t f = S.framePos; f <= to; f++) {
+        double d = 1.0 / 60.0;
+        if (mode != 1 && !S.frameDts.empty()) d = double(S.frameDts[std::min<size_t>(f, S.frameDts.size() - 1)]);
+        t += d;
+    }
+    S.framePos = to + 1;
+    return t;
 }
 void stepTick(PlayLayer* pl) {
     if (!pl) return;
@@ -169,6 +200,7 @@ void stepTick(PlayLayer* pl) {
     float x0 = playerX(pl);
     const float warpBefore = pl->m_gameState.m_timeWarp;   // v0.3.7: for the length-of-step check below (a time warp trigger changes the length of a step)
     int calls = 0;
+    if (S.cfg.clockBefore && !S.sim.dead && !S.sim.done) advanceActionClock();   // v0.4.12: the manager moves BEFORE the step, as the scheduler does it before the layer's update()
     if (S.stepMode == StepMode::Update) {
         // update(dt) runs round(dt * 60 * 4 / min(timeWarp, 1)) physics steps: with dt = 1/240 that is exactly one (timeWarp >= 1).
         float tw = pl->m_gameState.m_timeWarp;
@@ -227,6 +259,7 @@ FrameRun* s_frame = nullptr;
 // One display frame of the silent run: `fr.n` steps in ONE update() call, with the same preparations as stepTick (leftovers cleared, set-up knobs). The hooks record each step.
 void stepFrame(PlayLayer* pl, FrameRun& fr) {
     if (!pl || fr.n < 1) return;
+    auto& S = State::get();
     fr.ticks.assign(size_t(fr.n), FrameTick{});
     fr.steps = 0;
     fr.missed = 0;
@@ -235,9 +268,15 @@ void stepFrame(PlayLayer* pl, FrameRun& fr) {
     const float dt = float(kStep) * float(fr.n) * (tw > 0.f && tw < 1.f ? tw : 1.f);   // as stepTick / stepFed: update(dt) runs round(dt * 240 / min(timeWarp, 1)) steps
     normaliseUpdateState(pl);
     applyStepKnobs(pl, dt);
+    // v0.4.12: the game's clock in the real order: the display frame's dt goes to the action manager BEFORE the layer's update() (mode 1, 2), or after it (mode 3, a control)
+    const int fc = S.cfg.frameClock;
+    const size_t group = S.frameGroupIdx++;
+    if (fc != 0) frameClockPrepare();
+    if (fc == 1 || fc == 2) advanceManager(frameClockTime(fc, group));
     s_frame = &fr;
     pl->update(dt);
     s_frame = nullptr;
+    if (fc == 3) advanceManager(frameClockTime(fc, group));
     fr.clockAfter = pl->m_gameState.m_levelTime;
 }
 
@@ -397,7 +436,7 @@ void simPre(PlayLayer* pl, int tick) {
             FrameTick& ft = fr.ticks[size_t(i)];
             ft.tick = tick;
             ft.pre = true;
-            if (fr.wantSample) ft.sample = sampleOf(pl);
+            if (fr.wantSample) ft.sample = sampleOf(pl, fr.wantExt && hiddenWanted(tick));
             if (tick >= fr.hashFrom) ft.hash = stateHash(pl);
             if (fr.physFrom >= 0 && tick >= fr.physFrom && tick <= fr.physTo) ft.physHash = physicsHash(pl);
         } else {
@@ -692,6 +731,10 @@ void restartForSim(PlayLayer* pl) {
     clearEndFlags(pl);
     clearQueuedButtons(pl);   // v0.4.5: a click of the user made just before the restart is not part of the level
     S.sim.clear();
+    S.actionTime = 0;       // v0.4.12: a new run: the frame clock starts again (State::framePos / frameGroupIdx)
+    S.framePos = 0;
+    S.frameGroupIdx = 0;
+    if (S.cfg.frameClock != 0) { S.frameClockKey = 0; frameClockPrepare(); }   // the dts of the LAST playback, also when its call counts equal those of the one before
     s_portalScanned = false;
     if (S.stepKick) kickStart(pl);
     if (S.cfg.syncHold) syncHold(pl, Hold{0, 0});   // v0.3.7: a button that is still held from before the restart is not part of the level
@@ -710,6 +753,7 @@ void restartForSim(PlayLayer* pl) {
         // a warm-up call that DID step the physics is not a warm-up: the run is not the same macro from the same start
         if (std::fabs(pl->m_gameState.m_levelTime - t0) > kStep * 0.25 || std::fabs(playerX(pl) - x0) > 1e-6f) S.warmupBad = true;
     }
+    if (S.cfg.preAdvance > 0) advanceManager(kStep * double(S.cfg.preAdvance));   // v0.4.12: manager time that was already gone when the real playback's first step ran
 }
 
 // v0.3.7: Practice Mode during the silent replay: on only when the level was in Practice Mode when the analysis began AND the set-up does not ask for it off.
@@ -754,6 +798,12 @@ std::string describeProbeKnobs(SilentCfg const& c, SilentCfg const* base) {
     add(c.visEachTick, base && base->visEachTick, "visibility updated before every step");
     add(c.forceDamage, base && base->forceDamage, "ignore-damage forced off");
     if (c.warmup > 0 && (!base || base->warmup != c.warmup)) t += (t.empty() ? "" : " + ") + std::to_string(c.warmup) + " warm-up frame(s) after every restart";
+    add(c.clockBefore, base && base->clockBefore, "game action clock advanced one tick BEFORE every tick");
+    if (c.frameClock != 0 && (!base || base->frameClock != c.frameClock))
+        t += (t.empty() ? "" : " + ") + std::string(c.frameClock == 1 ? "game action clock advanced 1/60 s per real display frame, before the frame's steps"
+                                                   : c.frameClock == 2 ? "game action clock advanced by the recorded dt of each real display frame, before the frame's steps"
+                                                                       : "game action clock advanced by the recorded dt of each real display frame, after the frame's steps");
+    if (c.preAdvance > 0 && (!base || base->preAdvance != c.preAdvance)) t += (t.empty() ? "" : " + ") + std::to_string(c.preAdvance) + " tick(s) of game clock added after every restart";
     return t;
 }
 
@@ -903,7 +953,7 @@ RouteSnapshot routeSnapshot(PlayLayer* pl) {
 }
 
 // Position / velocity of both players (Part 3). Player 2 is zero in a 1-player, non-dual level.
-gdfwr::Sample sampleOf(PlayLayer* pl) {
+gdfwr::Sample sampleOf(PlayLayer* pl, bool withExt) {
     gdfwr::Sample s;
     if (!pl) return s;
     if (auto* p = pl->m_player1) {
@@ -926,6 +976,7 @@ gdfwr::Sample sampleOf(PlayLayer* pl) {
         s.y2 = p->getPositionY();
         s.vy2 = float(p->m_yVelocity);
     }
+    if (withExt) s.ext = readHidden(pl);   // v0.4.12: read only, never compared by the gate
     return s;
 }
 

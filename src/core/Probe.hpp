@@ -64,7 +64,9 @@ int chooseAdoptedVariant(std::vector<ProbeVariantRow> const& rows, ProbeOracle c
 // replay differs at tick 673" / "the unchanged macro dies at tick 781") the question is in which set-up of the silent replay it does. Reported on "Wave challenge 11": one update()
 // call per tick put a wave portal 2 ticks earlier than the real playback, which ran 4 ticks per update() call. Nothing here tunes anything: a set-up is only ADOPTED (ids 1-11,
 // the set-ups the normal trial loop can run) when it equals the real playback through the horizon and the set-up Analyze used does not; the gate still checks the whole macro.
-inline constexpr int kProbeTraceVariantCount = 16;   // 0..13 as the rows above, 14 = the display frames of the real playback, 15 = display frames + sections / active list / visibility
+inline constexpr int kProbeTraceVariantCount = 26;   // 0..13 as the rows above, 14 = the display frames of the real playback, 15 = display frames + sections / active list / visibility,
+                                                     // v0.4.12: 16 = game clock one tick BEFORE every tick, 17-19 = display frames + the game clock in the real order (1/60 s per frame, recorded dt before / after),
+                                                     // 20 and 21 = rows 0 and 14 run a second time (does the order of the runs matter?), 22-25 = per-tick game clock + 1, 2, 4, 8 ticks added after every restart
 
 struct ProbeTraceRow {
     int id = 0;

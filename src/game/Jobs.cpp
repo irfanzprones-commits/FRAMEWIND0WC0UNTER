@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <ctime>
 
+#include "Hidden.hpp"
+#include "Overlay.hpp"
 #include "Probe.hpp"
 #include "core/FileIO.hpp"
 #include "ui/Overlays.hpp"
@@ -34,6 +36,8 @@ GameLock::GameLock(PlayLayer* pl) : m_pl(pl) {
     S.cfgBase.verifyAnticheat = Mod::get()->getSettingValue<bool>("silent-anticheat-verify");   // v0.4.5: default ON (the silent replay does what a real playback does)
     S.blockedButtons = 0;                                                                // v0.4.5: clicks of the user that the analysis drops are counted from here
     S.blockedFirstTick = -1;
+    overlayClear();                                                                      // v0.4.12: the trails of an earlier analysis go
+    hiddenRefresh();                                                                     // v0.4.12: the baseline runs of this analysis carry the hidden values of the game (setting "record-hidden-state")
     S.cfg = S.cfgBase;
     // v0.4.4: a silent set-up that an earlier probe found to reproduce a real death of this level (setting "silent-use-adopted"; saved per level). Recorded in the setup text.
     S.probe.adopted = pl->m_level ? probeAdoptedFor(int64_t(pl->m_level->m_levelID.value())) : 0;
@@ -95,6 +99,16 @@ bool startReplay(PlayLayer* pl, std::string& err) {
     resetTpsWatch();         // v0.3.7: the watch runs during a replay too (a replay at another TPS would not be the macro that was recorded)
     // v0.3.2 (measurement only): from here on every processCommands call of the real game is noted (setting "trace-playback"). The trace of an
     // earlier playback goes away either way, so Analyze can never compare with a playback of another macro by accident.
+    // v0.4.12: the playback before this one stays for the real-vs-real check (only a playback that went on for some time; the macro and the level are compared when it is used)
+    overlayClear();          // v0.4.12: the trails of an analysis go
+    S.realVsReal.clear();
+    if (S.trace.any() && S.trace.calls.size() > 240) {
+        S.prevSeries = gdfwr::tickSeries(S.trace);
+        S.prevFrameDt = S.trace.frameDt;
+        S.prevMacroHash = S.trace.macroHash;
+        S.prevLevelId = S.trace.levelId;
+    }
+    hiddenRefresh();         // v0.4.12: the trace of this playback carries the hidden values of the game (setting "record-hidden-state")
     if (Mod::get()->getSettingValue<bool>("trace-playback"))
         S.trace.begin(gdfwr::computeMacroHash(S.file->macro), S.file->level.levelId, S.file->level.name, S.replay.events.size());
     else
@@ -213,6 +227,14 @@ void stopReplay(char const* why, gdfwr::TraceEnd end) {
     if (S.trace.recording) {   // v0.3.2: the trace of this playback ends here; one summary goes to the Geode log
         S.trace.finish(end);
         logTraceLines(gdfwr::describeRealTrace(S.trace));
+        // v0.4.12: did the game do the same as in the playback before this one?
+        S.realVsReal.clear();
+        if (S.prevSeries.ticksWithData() > 0 && S.prevMacroHash == S.trace.macroHash && S.prevLevelId == S.trace.levelId && S.trace.any()) {
+            std::vector<std::string> names;
+            if (auto* pl = PlayLayer::get()) names = hiddenChunkNames(pl);
+            S.realVsReal = gdfwr::realVsRealLines(S.prevSeries, gdfwr::tickSeries(S.trace), S.prevFrameDt, S.trace.frameDt, names);
+            logTraceLines(S.realVsReal);
+        }
     }
     dropReplayHud();
     std::string msg = why ? why : "";
@@ -265,7 +287,7 @@ int replayBegin(PlayLayer* pl, int tick, float dt, bool isHalfTick, bool isLastT
     uint8_t flags = uint8_t((isHalfTick ? gdfwr::TraceFlag::HalfTick : 0) | (isLastTick ? gdfwr::TraceFlag::LastTick : 0));
     // The sample is taken HERE, before feedReplay applies the inputs of this tick: the same moment at which RealEngineSimulator::runTrial takes
     // Baseline::samples (before the inputs of the tick, before the step). Both sides use the same convention, so tick t means the same.
-    S.replay.traceIdx = S.trace.beginCall(tick, pl->m_gameState.m_levelTime * double(gdfwr::kTps), dt, pl->m_gameState.m_timeWarp, flags, sampleOf(pl));
+    S.replay.traceIdx = S.trace.beginCall(tick, pl->m_gameState.m_levelTime * double(gdfwr::kTps), dt, pl->m_gameState.m_timeWarp, flags, sampleOf(pl, hiddenWanted(tick)));
     return S.replay.traceIdx;
 }
 
@@ -385,8 +407,13 @@ gdfwr::TraceReport makeTraceReport(gdfwr::GdfwrFile const& file, SilentRunFacts 
     else if (S.trace.macroHash != sr.macroHash) in.unavailable = "The macro that was played back is not the macro that was checked (it was edited after the playback).";
     else if (S.trace.levelId != file.level.levelId) in.unavailable = "The last playback was of another level.";
     else in.real = &S.trace;
+    if (auto* pl = PlayLayer::get()) in.chunkNames = hiddenChunkNames(pl);   // v0.4.12: the members of the player object that lie in each 32-byte chunk
     auto rep = gdfwr::buildTraceReport(in);
     appendSetupLines(rep, run.setup);
+    if (!S.realVsReal.empty() && rep.compared) {   // v0.4.12: the real playback against the one before it
+        for (auto const& l : S.realVsReal) { rep.result.push_back(l); rep.log.push_back(l); }
+        rep.popup.push_back(S.realVsReal.back());
+    }
     return rep;
 }
 
@@ -401,6 +428,8 @@ std::vector<std::filesystem::path> writeTraceFiles(gdfwr::TraceReport const& r, 
     const bool tagged = tag && tag[0] != 0;
     if (!tagged) items.push_back({"_trace-real-playback.csv", &r.callsCsv});
     items.push_back({std::string("_trace-compare") + (tagged ? tag : "") + ".csv", &r.compareCsv});
+    items.push_back({std::string("_trace-variables") + (tagged ? tag : "") + ".csv", &r.variablesCsv});   // v0.4.12: the hidden values that differ, tick by tick
+    if (!tagged) items.push_back({"_trace-frames.csv", &r.framesCsv});                                    // v0.4.12: the display frames of the real playback (dt, steps)
     for (Item const& it : items) {
         if (it.text->empty()) continue;
         auto path = dir / (base + it.suffix);

@@ -258,7 +258,7 @@ std::string renderProbeReport(ProbeReportInput const& in) {
             line(o, fmt2("The last Replay of this macro FINISHED the level: %d ticks with data, the last is tick %d.", T.realTicks, T.realLast) + " Its display frames: " + T.shapeText + ".");
             line(o, "Each run below is the macro in one set-up, compared with that playback at every tick (x, y and yVel of both players must agree within 0.001; the state at the START of the tick, before its input).");
             line(o, fmt("[0] was run up to tick %d, ", T.rowZeroCap) + fmt("the others up to tick %d (60 ticks after the first difference of [0], or the end of the playback).", T.horizon));
-            line(o, "[14] and [15] step in the display frames of the real playback (one update() call per group of ticks, the inputs applied from inside the game's loop): that is what Analyze does when it tries the baseline a second time.");
+            line(o, "[14], [15], [17], [18], [19] and [21] step in the display frames of the real playback (one update() call per group of ticks, the inputs applied from inside the game's loop): that is what Analyze does when it tries the baseline a second time.");
             for (auto const& r : T.rows) {
                 line(o, "");
                 line(o, fmt("[%d] ", r.id) + r.name + (r.adoptable || r.id == 0 ? "" : "  (measurement only)"));   // [0] is the set-up Analyze used: neither adopted nor a measurement

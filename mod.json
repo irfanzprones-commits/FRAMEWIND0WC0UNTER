@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.11",
+	"version": "v0.4.12-alpha.1",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -386,6 +386,18 @@
 			"default": 0,
 			"min": 0,
 			"max": 1000000
+		},
+		"record-hidden-state": {
+			"type": "bool",
+			"name": "Record the hidden state of the game next to the trace",
+			"description": "ON (default, 0.4.12): the trace of the real playback and of the baseline replays also carries about 115 named values of the player, the level layer and the game's clocks that the position trace does not show (slope and rotation values, flags, timers, the actions that run on the player, the game state's own counters) and a hash of every 32 bytes of the player object's memory. The report then names the EARLIEST value that differs between the real playback and the silent replay, and writes a _trace-variables.csv. It only reads the game; the cost is about 1 KB of memory per tick (the first 12000 ticks). OFF: the 0.4.11 trace (position, y velocity, flags).",
+			"default": true
+		},
+		"show-diff-overlay": {
+			"type": "bool",
+			"name": "Show both paths when the silent replay does not match",
+			"description": "ON (default, 0.4.12): when Analyze finds that the silent replay does not equal the real playback, both paths of player 1 are drawn on the screen: GREEN = the real playback, RED = the silent replay, one point per tick from the start of the replay to one second after the first difference. A panel at the top shows the whole run and the first difference enlarged (yellow dot = first position difference, white = first visible difference, cyan = first hidden value that differs); the same two lines are drawn in the level. They go away at the next Replay or Analyze. Drawing only: nothing in the game or in the result changes.",
+			"default": true
 		},
 		"title-keys": {
 			"type": "title",

@@ -5,6 +5,7 @@
 // available" (the dump says so, see probeMembersLine) and never to an error. A member that exists but means something else than it is named after shows up in the
 // dump as a number that makes no sense; nothing decides on those numbers.
 #include "Probe.hpp"
+#include "Hidden.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -30,7 +31,7 @@ namespace {
 
 constexpr long kMaxList = 20000;          // never read more entries than this from one list of the game
 constexpr long kMaxGridVisits = 600000;   // nor more than this many objects of the section grids in one dump
-constexpr size_t kMaxText = 300000;       // the real playback's recorder stops writing its window at this size (the death block is always written); v0.4.10: 230000 -> 300000 for the focus window
+constexpr size_t kMaxText = 600000;       // the real playback's recorder stops writing its window at this size (the death block is always written); v0.4.10: 230000 -> 300000 for the focus window
 constexpr size_t kRingSize = 16;          // dumps kept for a death that is outside the window
 constexpr int kMaxObjLines = 14;          // objects listed per dump
 constexpr int kFocusLines = 24;           // v0.4.10: ... in the focus window (portals, pads and rings come before the plain blocks there, see dumpState)
@@ -340,6 +341,18 @@ void dumpState(PlayLayer* pl, int tick, char const* tag, bool half, bool last, G
     listSummary(out, "so", L.haveSo, L.so);
     out += '\n';
     if (!withObjects) return;
+    // v0.4.12: in the focus window (the wide form) the hidden state as well: the actions that run on the player's nodes and in its own action manager, and the words of the player object's memory
+    // that changed since the tick before (every non-zero word at the first tick of a window). The previous words are forgotten when the tag changes or the tick does not go up (a new window / run).
+    if (maxLines > kMaxObjLines && p1) {
+        static std::vector<uint32_t> s_prevWords;
+        static std::string s_prevTag;
+        static int s_prevTick = -1;
+        if (s_prevTag != tag || tick <= s_prevTick) s_prevWords.clear();
+        s_prevTag = tag;
+        s_prevTick = tick;
+        out += "  actions: " + actionsText(pl);
+        out += "  memory of the player object (4-byte words): " + rawWordsText(p1, &s_prevWords);
+    }
 
     // the objects near the player: hazards first, then by distance
     struct Cand { GameObject* o; int ty; float dx; };
@@ -611,6 +624,16 @@ char const* probeVariantName(int id) {
         case 13: return "inputs applied by the game's own loop, 4 steps per update() call (60 FPS)";
         case 14: return "display frames of the real playback (one update() call per group of ticks, as in its trace)";
         case 15: return "display frames of the real playback + sections / active list / visibility";
+        case 16: return "game action clock advanced one tick BEFORE every tick (one update() call per tick)";
+        case 17: return "display frames of the real playback + game action clock 1/60 s per frame before its steps";
+        case 18: return "display frames of the real playback + game action clock by the recorded dt of each frame, before its steps";
+        case 19: return "display frames of the real playback + game action clock by the recorded dt of each frame, after its steps";
+        case 20: return "as set (what Analyze uses), run a second time (does the order of the runs matter?)";
+        case 21: return "display frames of the real playback, run a second time";
+        case 22: return "game action clock per tick + 1 tick of clock added after every restart";
+        case 23: return "game action clock per tick + 2 ticks of clock added after every restart";
+        case 24: return "game action clock per tick + 4 ticks of clock added after every restart";
+        case 25: return "game action clock per tick + 8 ticks of clock added after every restart";
         default: return "?";
     }
 }
@@ -631,6 +654,14 @@ SilentCfg probeVariantCfg(int id, SilentCfg const& base) {
         case 9: c.warmup = 64; break;
         case 10: c.forceDamage = true; break;
         case 11: case 15: c.rebuildSections = c.resetActive = c.visEachTick = true; break;
+        case 16: c.actionClock = false; c.clockBefore = true; break;   // v0.4.12: from the user's set-up, the clock moves before every tick instead of after it
+        case 17: c.frameClock = 1; break;
+        case 18: c.frameClock = 2; break;
+        case 19: c.frameClock = 3; break;
+        case 22: c.actionClock = true; c.preAdvance = 1; break;
+        case 23: c.actionClock = true; c.preAdvance = 2; break;
+        case 24: c.actionClock = true; c.preAdvance = 4; break;
+        case 25: c.actionClock = true; c.preAdvance = 8; break;
         default: break;   // 0, 12, 13, 14: the set-up as it is (12, 13 and 14 differ in HOW the loop runs)
     }
     return c;
@@ -864,14 +895,16 @@ void runTraceComparison(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const&
     T.horizon = std::min(T.realLast, T.baseFirstOver + kTraceAfterFirst);
     const bool canFrames = !shape.empty() && S.stepMode == StepMode::Update;
     // the others, the ones that are most likely to matter first (the time budget can cut the rest)
-    static constexpr int kOrder[] = {14, 15, 6, 11, 7, 5, 1, 2, 3, 4, 8, 9, 10, 12, 13};
+    static constexpr int kOrder[] = {14, 17, 18, 16, 19, 20, 21, 15, 22, 23, 24, 25, 6, 11, 7, 5, 1, 2, 3, 4, 8, 9, 10, 12, 13};
     for (int id : kOrder) {
         auto& row = T.rows[size_t(id)];
         if (elapsed() > kTraceBudgetSeconds || budgetTicks > kTraceBudgetTicks) { row.whyNot = "time budget of the probe used up"; continue; }
         SampledSpec sp;
         sp.horizon = T.horizon;
         SilentCfg cfg = probeVariantCfg(id, baseCfg);   // made from the user's settings, never stacked on an adopted set-up
-        if (id == 14 || id == 15) {
+        const bool frameRow = id == 14 || id == 15 || (id >= 17 && id <= 19) || id == 21;
+        if (id == 20) cfg = usedCfg;   // the row-0 set-up once more: a difference from row 0 would be history (something left behind by the runs before it)
+        if (frameRow) {
             if (!canFrames) { row.whyNot = shape.empty() ? "the real playback has no display frame of more than one tick (its trace is one tick per update() call)" : "the game is not stepped with update(): there is no call to group"; continue; }
             sp.shape = &shape;
             sp.shapeDefault = shapeDefault;
@@ -1037,6 +1070,7 @@ ProbeResult runProbe(PlayLayer* pl, std::vector<gdfwr::fw::InputEvent> const& in
         }
     }
     rep.modsText = probeModsText();   // v0.4.11
+    for (auto const& l : S.realVsReal) rep.notes.push_back(l);   // v0.4.12: the last real playback against the one before it
     rep.notes.push_back(probeMembersLine());
     rep.notes.push_back(std::string("The probe took ") + std::to_string(int(std::chrono::duration<double>(clock::now() - t0).count() * 1000.0)) + " ms and simulated " +
                         std::to_string(budgetTicks) + " ticks.");

@@ -11,13 +11,15 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(GDFWR VERSION 0.4.11)
+project(GDFWR VERSION 0.4.12)
+# The pre-release tag (project() only takes numbers); mod.json says "v<number><tag>" and tests/syntax_check.sh checks that both agree. Empty = a release.
+set(GDFWR_VERSION_TAG "-alpha.1")
 
 # core/ is plain C++ (no Geode); game/ and ui/ talk to the game.
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS src/*.cpp)
 add_library(${PROJECT_NAME} SHARED ${SOURCES})
 target_include_directories(${PROJECT_NAME} PRIVATE src)
-target_compile_definitions(${PROJECT_NAME} PRIVATE GDFWR_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(${PROJECT_NAME} PRIVATE GDFWR_VERSION="${PROJECT_VERSION}${GDFWR_VERSION_TAG}")
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "Unable to find Geode SDK! Please define GEODE_SDK environment variable to point to Geode")

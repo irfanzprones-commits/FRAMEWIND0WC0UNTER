@@ -11,6 +11,7 @@
 #include "core/FileIO.hpp"
 #include "core/Formats.hpp"
 #include "core/Metrics.hpp"
+#include "core/Overlay.hpp"
 #include "core/Probe.hpp"
 #include "core/Session.hpp"
 #include "core/Trace.hpp"
@@ -1819,4 +1820,473 @@ TEST(probe_trace_rows_show_the_values_that_are_not_compared) {
     ProbeTraceRow r2 = traceRowOf(0, "x", false, true);
     probeTraceFill(r2, plain, s2, 200);
     CHECK(r2.diagText.empty()); CHECK(probeTraceRowText(r2, 200).find("not compared") == std::string::npos);
+}
+
+// ---- v0.4.12: the HIDDEN STATE of the game, tick by tick (analysis/Ext.hpp, core/Trace.*) ---------------------------------------------------------------------------------------------------
+// Measurement only: Sample::ext is never looked at by sampleDiffers or the gate. These tests check the comparison, the order of the lines, the csv files and the frame bookkeeping.
+using ExtVals = std::vector<std::pair<int, float>>;
+static std::shared_ptr<const Ext> mkExt(ExtVals const& vals, int chunks = 0, uint16_t chunkBase = 0, std::vector<std::pair<int, uint16_t>> const& chunkSet = {}) {
+    auto e = std::make_shared<Ext>();
+    for (auto const& kv : vals) e->v[kv.first] = kv.second;
+    e->chunkCount = uint16_t(chunks);
+    for (int k = 0; k < chunks; k++) e->chunk[k] = uint16_t(chunkBase + k);
+    for (auto const& kv : chunkSet) e->chunk[kv.first] = kv.second;
+    return e;
+}
+static std::vector<std::string> csvLines(std::string const& text) {
+    std::vector<std::string> v;
+    size_t p = 0;
+    while (p < text.size()) { size_t e = text.find('\n', p); if (e == std::string::npos) e = text.size(); v.push_back(text.substr(p, e - p)); p = e + 1; }
+    return v;
+}
+static std::vector<std::string> csvCells(std::string const& row) {
+    std::vector<std::string> c;
+    std::string cur;
+    for (char ch : row) { if (ch == ',') { c.push_back(cur); cur.clear(); } else cur += ch; }
+    c.push_back(cur);
+    return c;
+}
+
+TEST(ext_table_names_kinds_and_tolerances) {
+    CHECK(kExtCount > 100);                                                    // about 115 named values
+    std::set<std::string> names;
+    for (int i = 0; i < kExtCount; i++) {
+        CHECK(std::string(extName(i)).size() > 0); CHECK(std::string(extText(i)).size() > 0); names.insert(extName(i));
+    }
+    CHECK_EQ(names.size(), size_t(kExtCount));                                 // no two share a name (the csv columns are named by it)
+    CHECK(std::string(extName(E_SlopeRotation)) == "SlopeRotation"); CHECK(std::string(extText(E_SlopeRotation)) == "PlayerObject::m_slopeRotation");
+    CHECK(std::string(extName(-1)) == "?"); CHECK(std::string(extName(kExtCount)) == "?"); CHECK(std::string(extText(9999)) == "?");
+    CHECK(extKind(E_SlopeRotation) == ExtKind::Angle); CHECK(extKind(E_IsOnSlope) == ExtKind::Flag); CHECK(extKind(E_ActPlayer) == ExtKind::Count);
+    CHECK(extKind(E_TotalTime) == ExtKind::Time); CHECK(extKind(E_GravityMod) == ExtKind::Value);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // a value the game did not give never differs, from either side
+    CHECK(!extDiffers(E_GravityMod, nan, 1.f)); CHECK(!extDiffers(E_GravityMod, 1.f, nan)); CHECK(!extDiffers(E_GravityMod, nan, nan));
+    // numbers: 1e-3 absolute, 1e-6 relative for the big ones
+    CHECK(!extDiffers(E_GravityMod, 1.f, 1.0005f)); CHECK(extDiffers(E_GravityMod, 1.f, 1.002f));
+    CHECK(!extDiffers(E_CameraX, 30000.f, 30000.02f)); CHECK(extDiffers(E_CameraX, 30000.f, 30000.2f));
+    // angles are modulo 360
+    CHECK(!extDiffers(E_SlopeRotation, 359.9995f, 0.0003f)); CHECK(!extDiffers(E_SlopeRotation, 180.f, -180.f)); CHECK(extDiffers(E_SlopeRotation, 359.5f, 0.f));
+    // flags and counts are exact; times to 0.2 ms
+    CHECK(extDiffers(E_IsOnSlope, 0.f, 1.f)); CHECK(!extDiffers(E_IsOnSlope, 1.f, 1.f)); CHECK(extDiffers(E_ActPlayer, 2.f, 3.f)); CHECK(!extDiffers(E_ActPlayer, 3.f, 3.f));
+    CHECK(!extDiffers(E_TotalTime, 12.0f, 12.0001f)); CHECK(extDiffers(E_TotalTime, 12.0f, 12.001f));
+    CHECK(extValueText(E_GravityMod, nan) == "n/a"); CHECK(extValueText(E_IsOnSlope, 1.f) == "1"); CHECK(extValueText(E_ActPlayer, 3.f) == "3");
+    CHECK(extValueText(E_SlopeRotation, 45.07f) == "45.070"); CHECK(extValueText(E_TotalTime, 1.25f) == "1.25000"); CHECK(extValueText(E_GravityMod, 0.5f) == "0.5");
+    // a fresh Ext holds nothing: every value NaN, no chunk
+    Ext e;
+    CHECK_EQ(int(e.chunkCount), 0);
+    for (int i = 0; i < kExtCount; i++) CHECK(std::isnan(e.v[i]));
+}
+
+TEST(run_list_keeps_the_first_runs_and_says_so) {
+    RunList r;
+    CHECK(r.text().empty());
+    for (int t : {5, 6, 7, 9, 12, 13}) r.add(t);
+    CHECK(r.text() == "5-7, 9, 12-13"); CHECK(!r.more);
+    r.add(13); r.add(12);                                                      // the same tick again, or an earlier one, changes nothing
+    CHECK(r.text() == "5-7, 9, 12-13");
+    RunList many;
+    for (int i = 0; i < 40; i++) many.add(i * 3);                              // 40 runs of one tick
+    CHECK(many.more); CHECK_EQ(many.runs.size(), size_t(12));
+    CHECK(many.text(3) == "0, 3, 6, ...");
+    RunList last;
+    for (int i = 0; i < 12; i++) last.add(i * 3);
+    last.add(11 * 3 + 1);                                                      // contiguous with the last kept run: it grows
+    CHECK(last.runs.back().second == 34); CHECK(!last.more);
+    last.add(40);                                                              // a 13th run does not fit
+    CHECK(last.more); CHECK_EQ(last.runs.size(), size_t(12));
+}
+
+// Two runs of 120 ticks with Ext. The "real" side differs from tick 30 on in the slope rotation (an event, for good), at ticks 50..59 in a flag (an event that ends), in the number of running
+// actions from the very first tick (an offset), in the scheduler's two values (they cannot be equal), and in two memory chunks.
+static void extRuns(std::vector<Sample>& sim, std::vector<Sample>& real) {
+    sim = tsmRun(120); real = sim;
+    for (int t = 0; t < 120; t++) {
+        ExtVals sv = {{E_SlopeRotation, 45.07f}, {E_IsOnSlope, 1.f}, {E_ActPlayer, 0.f}, {E_TotalTime, float(t) / 240.f}, {E_DirDelta, 0.0042f}, {E_DirFrames, 1000.f + float(t)}, {E_GravityMod, 1.f}};
+        ExtVals rv = sv;
+        for (auto& kv : rv) {
+            if (kv.first == E_SlopeRotation && t >= 30) kv.second = 255.9f;
+            if (kv.first == E_IsOnSlope && t >= 50 && t < 60) kv.second = 0.f;
+            if (kv.first == E_ActPlayer) kv.second = 2.f;
+            if (kv.first == E_DirDelta && t >= 10) kv.second = 0.0166f;
+            if (kv.first == E_DirFrames) kv.second = 5000.f + float(t) / 4.f;
+        }
+        sim[size_t(t)].ext = mkExt(sv, 8, 100);
+        real[size_t(t)].ext = mkExt(rv, 8, 100, {{3, uint16_t(t >= 40 && t < 45 ? 7777 : 103)}, {6, uint16_t(t >= 20 ? 1 : 106)}});
+    }
+}
+
+TEST(variables_compare_finds_the_earliest_and_separates_offsets_and_the_scheduler) {
+    std::vector<Sample> sim, real;
+    extRuns(sim, real);
+    auto series = seriesOf(real);
+    // nothing about the hidden values is part of the comparison the gate makes
+    CHECK(!sampleDiffers(sim[40], real[40], kTraceEpsilon)); CHECK_EQ(compareSamples(sim, series).firstOver, -1);
+    auto c = compareVariables(sim, series);
+    CHECK(c.haveVars); CHECK(c.haveChunks); CHECK_EQ(c.compared, 120); CHECK_EQ(c.firstTick, 0); CHECK_EQ(c.lastTick, 119);
+    // a value the game did not give (NaN) is not compared, whatever the other side holds
+    for (auto const& d : c.vars) { CHECK(d.id != E_SlopeAngle); CHECK(d.id != E_CameraX); }
+    // the order: events (earliest first), then the values that differ from the first tick on, then the two scheduler values
+    CHECK_EQ(c.vars.size(), size_t(5));
+    CHECK_EQ(c.vars[0].id, int(E_SlopeRotation)); CHECK_EQ(c.vars[0].first, 30); CHECK(!c.vars[0].fromStart); CHECK_EQ(c.vars[0].count, 90); CHECK_EQ(c.vars[0].compared, 120);
+    CHECK(c.vars[0].sim == 45.07f); CHECK(c.vars[0].real == 255.9f); CHECK(c.vars[0].runs.text() == "30-119");
+    CHECK_EQ(c.vars[1].id, int(E_IsOnSlope)); CHECK_EQ(c.vars[1].first, 50); CHECK_EQ(c.vars[1].count, 10); CHECK(c.vars[1].runs.text() == "50-59");
+    CHECK_EQ(c.vars[2].id, int(E_ActPlayer)); CHECK(c.vars[2].fromStart); CHECK_EQ(c.vars[2].first, 0); CHECK_EQ(c.vars[2].count, 120);
+    CHECK_EQ(c.vars[3].id, int(E_DirDelta)); CHECK_EQ(c.vars[4].id, int(E_DirFrames)); CHECK(c.vars[4].fromStart);
+    // the memory chunks: chunk 6 differs from tick 20 on, chunk 3 at 40..44; earliest first
+    CHECK_EQ(c.chunks.size(), size_t(2));
+    CHECK_EQ(c.chunks[0].chunk, 6); CHECK_EQ(c.chunks[0].first, 20); CHECK_EQ(c.chunks[0].count, 100); CHECK_EQ(c.chunks[0].compared, 120); CHECK_EQ(int(c.chunks[0].sim), 106); CHECK_EQ(int(c.chunks[0].real), 1);
+    CHECK_EQ(c.chunks[1].chunk, 3); CHECK_EQ(c.chunks[1].first, 40); CHECK_EQ(c.chunks[1].count, 5); CHECK(c.chunks[1].runs.text() == "40-44"); CHECK_EQ(int(c.chunks[1].sim), 103); CHECK_EQ(int(c.chunks[1].real), 7777);
+    // the earliest difference is an event of a named value; the offset and the scheduler values never count as one
+    CHECK(earliestVariableText(c) == "tick 30: SlopeRotation (silent 45.070, real 255.900)");
+    // upTo cuts the comparison: before tick 30 only the offset and the scheduler differ, so there is no earliest event
+    auto early = compareVariables(sim, series, 29);
+    CHECK_EQ(early.compared, 30); CHECK(earliestVariableText(early).empty()); CHECK_EQ(early.vars.size(), size_t(3));
+    CHECK(earliestVariableText(compareVariables(sim, series, 30)) == "tick 30: SlopeRotation (silent 45.070, real 255.900)");
+    CHECK_EQ(compareVariables(sim, series, -1).compared, 0);
+    // two events at the same tick are both counted
+    auto both = sim;
+    for (int t = 30; t < 120; t++) { auto e = std::make_shared<Ext>(*both[size_t(t)].ext); e->v[E_GravityMod] = 2.f; both[size_t(t)].ext = e; }
+    CHECK(earliestVariableText(compareVariables(both, series)) == "tick 30: SlopeRotation (silent 45.070, real 255.900) and 1 more at the same tick");
+    // a tick the real playback never saw, a tick one side has no Ext for: not compared
+    auto real2 = series; real2.have[10] = 0; real2.s[11].ext = nullptr;
+    CHECK_EQ(compareVariables(sim, real2).compared, 118);
+    // nothing recorded at all: nothing is compared, no line is made, no file
+    auto plainSim = tsmRun(50);
+    auto plainReal = seriesOf(tsmRun(50));
+    auto none = compareVariables(plainSim, plainReal);
+    CHECK(!none.haveVars); CHECK(!none.haveChunks); CHECK_EQ(none.compared, 0); CHECK(variableLines(none, {}).empty()); CHECK(variablesCsvOf(plainSim, plainReal, none).empty());
+    // identical runs: one line that says so, no file
+    auto same = compareVariables(sim, seriesOf(sim));
+    CHECK(same.vars.empty()); CHECK(same.chunks.empty()); CHECK(same.haveVars);
+    auto sameLines = variableLines(same, {});
+    CHECK_EQ(sameLines.size(), size_t(2)); CHECK(anyLineHas(sameLines, "EQUAL at all compared ticks")); CHECK(variablesCsvOf(sim, seriesOf(sim), same).empty());
+}
+
+TEST(variable_lines_name_the_earliest_the_offsets_the_scheduler_and_the_chunks) {
+    std::vector<Sample> sim, real;
+    extRuns(sim, real);
+    auto c = compareVariables(sim, seriesOf(real));
+    std::vector<std::string> names(8);
+    names[3] = "m_slopeRotation, m_slopeAngle";
+    auto L = variableLines(c, names);
+    CHECK(L[0].rfind("HIDDEN STATE of the game", 0) == 0); CHECK(L[0].find("120 ticks (0..119)") != std::string::npos);
+    CHECK(anyLineHas(L, "EARLIEST DIFFERENCE of any named value: tick 30: SlopeRotation (silent 45.070, real 255.900)"));
+    CHECK(anyLineHas(L, "2 named value(s) become different at some tick"));
+    CHECK(anyLineHas(L, "tick 30  SlopeRotation (PlayerObject::m_slopeRotation): silent 45.070, real 255.900; differs at 90 of 120 compared ticks (30-119)"));
+    CHECK(anyLineHas(L, "tick 50  IsOnSlope (PlayerObject::m_isOnSlope): silent 1, real 0; differs at 10 of 120 compared ticks (50-59)"));
+    CHECK(anyLineHas(L, "1 named value(s) already differ at the FIRST compared tick")); CHECK(anyLineHas(L, "tick 0  ActPlayer"));
+    CHECK(anyLineHas(L, "scheduler values that cannot be equal")); CHECK(anyLineHas(L, "DirDelta (first tick 10: silent 0.0042, real 0.0166)")); CHECK(anyLineHas(L, "DirFrames (first tick 0: silent 1000, real 5000)"));
+    // the scheduler values are not in the list of events
+    for (auto const& l : L) CHECK(l.rfind("    tick 10  DirDelta", 0) != 0);
+    CHECK(anyLineHas(L, "2 chunk(s) of 32 bytes differ at some tick (2 become different at a tick, 0 differ from the first tick on)"));
+    CHECK(anyLineHas(L, "tick 20: bytes 192-223: hash silent 0x006a, real 0x0001; differs at 100 of 120 compared ticks (20-119)"));
+    CHECK(anyLineHas(L, "tick 40: bytes 96-127 [m_slopeRotation, m_slopeAngle]: hash silent 0x0067, real 0x1e61; differs at 5 of 120 compared ticks (40-44)"));
+    // the caps
+    auto cut = variableLines(c, names, 1, 1);
+    CHECK(anyLineHas(cut, "... and 1 more (they are all in the csv file with the hidden values)")); CHECK(anyLineHas(cut, "... and 1 more chunk(s)"));
+    CHECK(!anyLineHas(cut, "tick 50  IsOnSlope"));
+    // only a chunk differs: no sentence about events, and the offset header is left out
+    auto onlyChunk = sim;
+    auto realChunk = real;
+    for (int t = 0; t < 120; t++) {
+        auto e = std::make_shared<Ext>(*sim[size_t(t)].ext);
+        realChunk[size_t(t)].ext = e;
+        if (t >= 70) { auto e2 = std::make_shared<Ext>(*e); e2->chunk[2] = 9; realChunk[size_t(t)].ext = e2; }
+    }
+    auto L2 = variableLines(compareVariables(onlyChunk, seriesOf(realChunk)), {});
+    CHECK(anyLineHas(L2, "no named value becomes different at some tick")); CHECK(!anyLineHas(L2, "EARLIEST DIFFERENCE of any named value")); CHECK(anyLineHas(L2, "tick 70: bytes 64-95: hash silent"));
+}
+
+TEST(variables_csv_has_the_differing_columns_and_a_window_of_rows) {
+    std::vector<Sample> sim, real;
+    extRuns(sim, real);
+    auto series = seriesOf(real);
+    auto c = compareVariables(sim, series);
+    auto csv = variablesCsvOf(sim, series, c);
+    auto rows = csvLines(csv);
+    CHECK_EQ(rows.size(), size_t(121));                                        // header + the 120 ticks (the earliest event is at 20: 60 ticks before it is before the start)
+    CHECK(rows[0] == "tick,silent_SlopeRotation,real_SlopeRotation,silent_IsOnSlope,real_IsOnSlope,silent_ActPlayer,real_ActPlayer,silent_DirDelta,real_DirDelta,silent_DirFrames,real_DirFrames,"
+                     "silent_chunk6,real_chunk6,silent_chunk3,real_chunk3");
+    auto h = csvCells(rows[0]);
+    for (size_t i = 1; i < rows.size(); i++) CHECK_EQ(csvCells(rows[i]).size(), h.size());
+    auto r30 = csvCells(rows[31]);
+    CHECK(r30[0] == "30"); CHECK(std::fabs(std::stod(r30[1]) - 45.07) < 1e-4); CHECK(std::fabs(std::stod(r30[2]) - 255.9) < 1e-3); CHECK(r30[3] == "1"); CHECK(r30[4] == "1");
+    CHECK(r30[5] == "0"); CHECK(r30[6] == "2"); CHECK(r30[11] == "0000" || r30[11] == "0069" || r30[11] == "006a"); CHECK(r30[12] == "0001"); CHECK(r30[14] == "0067");
+    CHECK(csvCells(rows[41])[14] == "1e61");                                   // tick 40, chunk 3 of the real side
+    // the number of columns is capped, the earliest first
+    auto small = csvLines(variablesCsvOf(sim, series, c, 2, 1));
+    CHECK(small[0] == "tick,silent_SlopeRotation,real_SlopeRotation,silent_IsOnSlope,real_IsOnSlope,silent_chunk6,real_chunk6");
+    // a long run: the rows start 60 ticks before the earliest tick at which something BECOMES different and there are at most 2400 of them
+    std::vector<Sample> bigSim = tsmRun(3000), bigReal = bigSim;
+    for (int t = 0; t < 3000; t++) {
+        bigSim[size_t(t)].ext = mkExt({{E_SlopeRotation, 1.f}});
+        bigReal[size_t(t)].ext = mkExt({{E_SlopeRotation, t >= 500 ? 2.f : 1.f}});
+    }
+    auto bc = compareVariables(bigSim, seriesOf(bigReal));
+    auto brows = csvLines(variablesCsvOf(bigSim, seriesOf(bigReal), bc));
+    CHECK_EQ(brows.size(), size_t(2401)); CHECK(csvCells(brows[1])[0] == "440"); CHECK(csvCells(brows.back())[0] == "2839");
+    // a value only one side has: the other cell stays empty
+    auto half = sim;
+    for (int t = 0; t < 120; t++) if (t == 33) half[size_t(t)].ext = nullptr;
+    auto hrows = csvLines(variablesCsvOf(half, series, compareVariables(half, series)));
+    CHECK_EQ(hrows.size(), size_t(121));                                       // tick 33 has no Ext on the silent side but the real side has one: the row stays, the silent cells are empty
+    bool found = false;
+    for (auto const& r : hrows) { auto cells = csvCells(r); if (cells[0] == "33") { found = true; CHECK(cells[1].empty()); CHECK(!cells[2].empty()); } }
+    CHECK(found);
+}
+
+// a real trace with the shape of the game: `perFrame` calls per display frame (the last call of a frame carries LastTick), frame i has the time dts[i], and `skip` lists display frames that ran no step
+static RealTrace frameTrace(int ticks, int perFrame, std::vector<float> const& dts, std::vector<int> const& skipBefore = {}) {
+    RealTrace tr;
+    tr.begin(99, 4242, "Test Level", 6);
+    size_t fi = 0;
+    for (int t = 0; t < ticks; t++) {
+        const bool last = (t + 1) % perFrame == 0;
+        int idx = tr.beginCall(t, double(t), 1.f / 240.f, 1.f, last ? TraceFlag::LastTick : uint8_t(0), tsm(t));
+        tr.endCall(idx, double(t) + 1.0);
+        if (last) {
+            tr.noteFrame(fi < dts.size() ? dts[fi] : 1.f / 60.f); fi++;
+            for (int s : skipBefore) if (s == int(fi)) { tr.noteFrame(1.f / 60.f); fi++; }   // a display frame that ran no step
+        }
+    }
+    return tr;
+}
+
+TEST(frame_times_csv_statistics_and_groups) {
+    const float a = 1.f / 60.f;
+    auto tr = frameTrace(22, 4, {a, a, 0.02f, 0.0125f, a});                    // 5 whole frames, then 2 calls of an open sixth frame (no dt yet)
+    auto st = frameTimeStats(tr);
+    CHECK_EQ(st.frames, size_t(5)); CHECK(std::fabs(st.sum - (3.0 * double(a) + 0.02 + 0.0125)) < 1e-6); CHECK(std::fabs(st.minDt - 0.0125) < 1e-7); CHECK(std::fabs(st.maxDt - 0.02) < 1e-7);
+    CHECK(std::fabs(st.medianDt - double(a)) < 1e-7); CHECK_EQ(st.off, size_t(2)); CHECK(st.stdDt > 0.002 && st.stdDt < 0.004);
+    auto rows = csvLines(framesCsvOf(tr));
+    CHECK(rows[0] == "frame,dt,time_start,steps,first_tick,last_tick"); CHECK_EQ(rows.size(), size_t(7));   // header + frames 0..5
+    auto r0 = csvCells(rows[1]), r2 = csvCells(rows[3]), r5 = csvCells(rows[6]);
+    CHECK(r0[0] == "0"); CHECK(std::fabs(std::stod(r0[1]) - double(a)) < 1e-8); CHECK(std::fabs(std::stod(r0[2])) < 1e-9); CHECK(r0[3] == "4"); CHECK(r0[4] == "0"); CHECK(r0[5] == "3");
+    CHECK(r2[0] == "2"); CHECK(std::fabs(std::stod(r2[1]) - 0.02) < 1e-8); CHECK(std::fabs(std::stod(r2[2]) - 2.0 * double(a)) < 1e-6); CHECK(r2[4] == "8"); CHECK(r2[5] == "11");
+    CHECK(r5[0] == "5"); CHECK(r5[1].empty()); CHECK(r5[2].empty()); CHECK(r5[3] == "2"); CHECK(r5[4] == "20"); CHECK(r5[5] == "21");   // the open frame: steps, but no time yet
+    auto L = frameTimeLines(tr);
+    CHECK_EQ(L.size(), size_t(1)); CHECK(L[0].find("5 frames") != std::string::npos); CHECK(L[0].find("2 frame(s) are more than 0.5 ms away from the median") != std::string::npos);
+    CHECK(L[0].find("median 16.6667 ms (60.00 FPS)") != std::string::npos);
+    // a trace with no display frames: nothing
+    RealTrace nof; nof.begin(1, 2, "L", 0);
+    CHECK(frameTimeLines(nof).empty()); CHECK_EQ(frameTimeStats(nof).frames, size_t(0)); CHECK(csvLines(framesCsvOf(nof)).size() == 1);
+    // the display frame of each group, same length as the shape; display frames that ran no step are skipped over
+    auto shape = frameShapeOf(tr);
+    auto fog = frameOfGroups(tr);
+    CHECK_EQ(shape.size(), size_t(6)); CHECK_EQ(fog.size(), shape.size());
+    for (size_t i = 0; i < fog.size(); i++) CHECK_EQ(fog[i], uint32_t(i));
+    auto skipped = frameTrace(24, 4, {a, a, a, a, a, a}, {2, 4});             // after frame 1 and after frame 3 a frame without steps
+    auto fog2 = frameOfGroups(skipped);
+    CHECK(fog2 == (std::vector<uint32_t>{0, 1, 3, 5, 6, 7}));
+    CHECK_EQ(frameShapeOf(skipped).size(), fog2.size());
+    // a trace the shape cannot be read from (one step per frame, a gap) has no groups either
+    CHECK(frameOfGroups(frameTrace(20, 1, {})).empty());
+    RealTrace gap = frameTrace(8, 4, {a, a});
+    gap.calls[5].tick = 9;
+    CHECK(frameShapeOf(gap).empty()); CHECK(frameOfGroups(gap).empty());
+    CHECK(frameOfGroups(RealTrace{}).empty());
+}
+
+TEST(real_vs_real_says_whether_the_game_repeats_itself) {
+    auto base = tsmRun(200);
+    auto s1 = seriesOf(base);
+    // nothing to compare
+    CHECK(realVsRealLines(TickSeries{}, s1, {}, {}, {}).empty()); CHECK(realVsRealLines(s1, TickSeries{}, {}, {}, {}).empty());
+    // identical: bit-identical, nothing else to say
+    auto same = realVsRealLines(s1, seriesOf(base), {}, {}, {});
+    CHECK(same[0].rfind("REAL PLAYBACK against the REAL PLAYBACK BEFORE IT", 0) == 0);
+    CHECK(anyLineHas(same, "200 ticks (0..199) have data in both")); CHECK(anyLineHas(same, "BIT-IDENTICAL at every compared tick"));
+    CHECK(anyLineHas(same, "the game IS reproducible against itself here")); CHECK(!anyLineHas(same, "display frame times"));
+    // below the limit but not bit-identical
+    auto tiny = base; tiny[100].y1 += 1e-5f;
+    auto t1 = realVsRealLines(s1, seriesOf(tiny), {}, {}, {});
+    CHECK(anyLineHas(t1, "equal within 0.001 at every compared tick (not bit-identical from tick 100 on)")); CHECK(anyLineHas(t1, "not bit-identical: the game is not exactly reproducible"));
+    // a difference in position
+    auto off = base;
+    for (int t = 150; t < 200; t++) off[size_t(t)].vy1 += 0.5f;
+    auto t2 = realVsRealLines(s1, seriesOf(off), {}, {}, {});
+    CHECK(anyLineHas(t2, "positions and speeds: FIRST DIFFERENCE at tick 150: earlier (")); CHECK(anyLineHas(t2, "50 of 200 compared ticks differ by more than 0.001"));
+    CHECK(anyLineHas(t2, "the game is NOT reproducible against itself on this macro"));
+    // a difference only in the rotation
+    auto rotA = base, rotB = base;
+    for (int t = 0; t < 200; t++) { rotA[size_t(t)].rot1 = 10.f; rotB[size_t(t)].rot1 = t >= 120 ? 12.f : 10.f; }
+    auto t3 = realVsRealLines(seriesOf(rotA), seriesOf(rotB), {}, {}, {});
+    CHECK(anyLineHas(t3, "rotation first differs at tick 120 (silent 10.000, real 12.000)")); CHECK(anyLineHas(t3, "differ in the rotation, the hit box or the vehicle"));
+    // a difference only in a hidden value; the scheduler values alone do not count
+    std::vector<Sample> extA = base, extB = base;
+    for (int t = 0; t < 200; t++) {
+        extA[size_t(t)].ext = mkExt({{E_SlopeRotation, 1.f}, {E_DirFrames, 100.f + float(t)}});
+        extB[size_t(t)].ext = mkExt({{E_SlopeRotation, t >= 90 ? 3.f : 1.f}, {E_DirFrames, 900.f + float(t)}});
+    }
+    auto t4 = realVsRealLines(seriesOf(extA), seriesOf(extB), {}, {}, {});
+    CHECK(anyLineHas(t4, "\"silent\" stands for the EARLIER real playback")); CHECK(anyLineHas(t4, "EARLIEST DIFFERENCE of any named value: tick 90: SlopeRotation (silent 1.000, real 3.000)"));
+    CHECK(anyLineHas(t4, "the hidden values listed above differ between them"));
+    for (int t = 0; t < 200; t++) extB[size_t(t)].ext = mkExt({{E_SlopeRotation, 1.f}, {E_DirFrames, 900.f + float(t)}});
+    auto t5 = realVsRealLines(seriesOf(extA), seriesOf(extB), {}, {}, {});
+    CHECK(anyLineHas(t5, "scheduler values that cannot be equal")); CHECK(anyLineHas(t5, "the game IS reproducible against itself here"));
+    // the display frames of the two playbacks
+    std::vector<float> dtA(100, 1.f / 60.f), dtB = dtA;
+    dtB[40] = 0.02f; dtB[41] = 0.0125f;
+    auto t6 = realVsRealLines(s1, seriesOf(base), dtA, dtB, {});
+    CHECK(anyLineHas(t6, "display frame times: 100 and 100 frames; over the first 100: the biggest difference between frame i of the two is 4.1667 ms, 2 frame(s) differ by more than 0.5 ms"));
+    auto t7 = realVsRealLines(s1, seriesOf(base), dtA, std::vector<float>(60, 1.f / 60.f), {});
+    CHECK(anyLineHas(t7, "display frame times: 100 and 60 frames; over the first 60")); CHECK(anyLineHas(t7, "0 frame(s) differ by more than 0.5 ms"));
+}
+
+TEST(trace_report_carries_the_hidden_values_the_earliest_difference_and_the_frame_files) {
+    GdfwrFile f = fileFromActions({{50, 0, 1}, {80, 0, 0}, {200, 0, 1}, {230, 0, 0}}, 400);
+    auto ev = finalRunEvents(f.macro);
+    auto sim = tsmRun(400);
+    auto real = sim;                                                           // the positions are equal at every tick
+    for (int t = 0; t < 400; t++) {
+        sim[size_t(t)].rot1 = real[size_t(t)].rot1 = 10.f;
+        if (t >= 60) real[size_t(t)].rot1 = 12.5f;                             // the first VISIBLE difference: tick 60
+        sim[size_t(t)].ext = mkExt({{E_SlopeRotation, 45.07f}, {E_ActPlayer, 1.f}, {E_DirFrames, float(t)}}, 4, 10);
+        real[size_t(t)].ext = mkExt({{E_SlopeRotation, t >= 55 ? 100.f : 45.07f}, {E_ActPlayer, 1.f}, {E_DirFrames, 9000.f + float(t)}}, 4, 10, {{1, uint16_t(t >= 57 ? 5 : 11)}});
+    }
+    RealTrace tr;
+    tr.begin(f.macro.macroHash, 4242, "Test Level", ev.size());
+    for (int t = 0; t < 400; t++) {
+        int idx = tr.beginCall(t, double(t), 1.f / 240.f, 1.f, t % 4 == 3 ? TraceFlag::LastTick : uint8_t(0), real[size_t(t)]);
+        tr.endCall(idx, double(t) + 1.0);
+        if (t % 4 == 3) tr.noteFrame(t < 100 ? 1.f / 60.f : 1.f / 59.f);
+    }
+    tr.finish(TraceEnd::Completed);
+    TraceInput in;
+    in.real = &tr; in.macro = &f.macro; in.modVersion = "0.4.12";
+    in.file.levelName = "Test Level"; in.file.levelId = 4242; in.file.inputs = 4; in.file.tps = 240;
+    in.sim.samples = sim; in.sim.endTick = 399; in.sim.stepMode = "Update";
+    in.chunkNames = {"", "m_slopeRotation"};
+    auto R = buildTraceReport(in);
+    CHECK(R.compared); CHECK_EQ(R.visibleFirst, 60);                           // the rotation; the positions never differ
+    CHECK(textHas(R.popup, "EARLIEST DIFFERENCE OF A VISIBLE VALUE (position, speed, rotation, hit box, vehicle): tick 60"));
+    CHECK(textHas(R.popup, "tick 55: SlopeRotation (silent 45.070, real 100.000).")); CHECK(textHas(R.result, "tick 55: SlopeRotation (silent 45.070, real 100.000).")); CHECK(textHas(R.log, "tick 55: SlopeRotation (silent 45.070, real 100.000)."));
+    // the popup keeps its last two lines: the settings, then the pointer to the log and the files
+    CHECK(R.popup.back().find("the numbers are in .csv files next to your recordings") != std::string::npos);
+    // the log has the table; the result screen a shorter one
+    CHECK(textHas(R.log, "HIDDEN STATE of the game")); CHECK(textHas(R.result, "HIDDEN STATE of the game"));
+    CHECK(textHas(R.log, "tick 55  SlopeRotation (PlayerObject::m_slopeRotation): silent 45.070, real 100.000; differs at 345 of 400 compared ticks (55-399)"));
+    CHECK(textHas(R.log, "tick 57: bytes 32-63 [m_slopeRotation]: hash silent 0x000b, real 0x0005"));
+    CHECK(textHas(R.log, "scheduler values that cannot be equal")); CHECK(textHas(R.log, "Display frames of the REAL playback: 100 frames"));
+    CHECK(textHas(R.result, "Display frames of the REAL playback: 100 frames"));
+    // the files
+    auto vrows = csvLines(R.variablesCsv);
+    CHECK(vrows[0] == "tick,silent_SlopeRotation,real_SlopeRotation,silent_DirFrames,real_DirFrames,silent_chunk1,real_chunk1");
+    CHECK_EQ(vrows.size(), size_t(1 + 400 - 0));                               // from tick 0 (55 - 60 < 0) to 399
+    auto frows = csvLines(R.framesCsv);
+    CHECK(frows[0] == "frame,dt,time_start,steps,first_tick,last_tick"); CHECK_EQ(frows.size(), size_t(101));
+    CHECK(csvCells(frows[1])[3] == "4"); CHECK(csvCells(frows[100])[5] == "399");
+    // equal positions and equal hidden values: no earliest line, no hidden file; the frames file stays
+    for (int t = 0; t < 400; t++) { real[size_t(t)].rot1 = 10.f; real[size_t(t)].ext = sim[size_t(t)].ext; }
+    RealTrace tr2;
+    tr2.begin(f.macro.macroHash, 4242, "Test Level", ev.size());
+    for (int t = 0; t < 400; t++) { int idx = tr2.beginCall(t, double(t), 1.f / 240.f, 1.f, TraceFlag::LastTick, real[size_t(t)]); tr2.endCall(idx, double(t) + 1.0); if (t % 4 == 3) tr2.noteFrame(1.f / 60.f); }
+    tr2.finish(TraceEnd::Completed);
+    in.real = &tr2;
+    auto R2 = buildTraceReport(in);
+    CHECK(R2.compared); CHECK_EQ(R2.visibleFirst, -1); CHECK(!textHas(R2.popup, "EARLIEST DIFFERENCE")); CHECK(!textHas(R2.log, "EARLIEST DIFFERENCE"));
+    CHECK(textHas(R2.log, "every named value and every memory chunk that was compared is EQUAL")); CHECK(R2.variablesCsv.empty()); CHECK(!R2.framesCsv.empty());
+    // a game that gave no hidden values (an SDK without the members): nothing about them in the report, as in 0.4.11
+    for (auto& s : sim) s.ext = nullptr;
+    for (auto& s : real) s.ext = nullptr;
+    RealTrace tr3;
+    tr3.begin(f.macro.macroHash, 4242, "Test Level", ev.size());
+    for (int t = 0; t < 400; t++) { int idx = tr3.beginCall(t, double(t), 1.f / 240.f, 1.f, TraceFlag::LastTick, real[size_t(t)]); tr3.endCall(idx, double(t) + 1.0); }
+    tr3.finish(TraceEnd::Completed);
+    in.real = &tr3; in.sim.samples = sim;
+    auto R3 = buildTraceReport(in);
+    CHECK(R3.compared); CHECK(!textHas(R3.log, "HIDDEN STATE")); CHECK(R3.variablesCsv.empty()); CHECK(!textHas(R3.log, "Display frames of the REAL playback"));
+    CHECK_EQ(csvLines(R3.framesCsv).size(), size_t(2));                        // no display frame had a dt, but the calls ran in frame 0: the header and one row
+    CHECK(csvCells(csvLines(R3.framesCsv)[1])[1].empty()); CHECK(csvCells(csvLines(R3.framesCsv)[1])[3] == "400");
+}
+
+// ---- v0.4.12: the trails of the real playback (green) and the silent replay (red) ------------------------------------------------------------------------------------------
+namespace {
+TickSeries trailRealSeries(int n) {
+    TickSeries ts;
+    ts.s.assign(size_t(n), Sample{});
+    ts.have.assign(size_t(n), 1);
+    ts.call.assign(size_t(n), 0);
+    ts.count.assign(size_t(n), 1);
+    for (int t = 0; t < n; t++) { ts.s[size_t(t)].x1 = 10.f + 1.f * float(t); ts.s[size_t(t)].y1 = 100.f + 0.25f * float(t % 40); }
+    return ts;
+}
+}  // namespace
+
+TEST(trails_equal_runs_have_no_difference_and_are_drawn_to_the_end) {
+    auto real = trailRealSeries(500);
+    std::vector<Sample> sim = real.s;
+    auto m = buildTrails(sim, real, -1, -1);
+    CHECK(m.valid); CHECK_EQ(m.firstDiff, -1); CHECK_EQ(m.lastTick, 499); CHECK(!m.cutAtDivergence);
+    CHECK_EQ(m.real.size(), size_t(500)); CHECK_EQ(m.silent.size(), size_t(500));
+    CHECK(!trailsNeeded(m));                                                   // nothing differs: no overlay
+    CHECK(m.gapMax == 0.f);
+    auto m2 = buildTrails(sim, real, 300, -1);                                 // positions equal, but a visible value (the rotation) differs at tick 300
+    CHECK(trailsNeeded(m2)); CHECK_EQ(m2.firstDiff, -1); CHECK_EQ(m2.firstVisible, 300);
+    auto m3 = buildTrails(sim, real, -1, 250);                                 // only a hidden value differs
+    CHECK(trailsNeeded(m3)); CHECK_EQ(m3.firstHidden, 250);
+}
+
+TEST(trails_stop_one_second_after_the_first_position_difference) {
+    auto real = trailRealSeries(2000);
+    std::vector<Sample> sim = real.s;
+    for (int t = 668; t < 2000; t++) sim[size_t(t)].y1 += 0.5f * float(t - 667);   // the silent replay leaves the real path at tick 668
+    auto m = buildTrails(sim, real, 569, 569);
+    CHECK(m.valid); CHECK(trailsNeeded(m)); CHECK_EQ(m.firstDiff, 668); CHECK(m.cutAtDivergence); CHECK_EQ(m.lastTick, 668 + kTrailAfter);
+    CHECK_EQ(m.real.back().tick, 668 + kTrailAfter); CHECK_EQ(m.silent.back().tick, 668 + kTrailAfter);
+    CHECK_EQ(m.real.front().tick, 0); CHECK_EQ(m.silent.front().tick, 0);
+    CHECK(std::fabs(m.gapAtFirst - 0.5f) < 1e-4f); CHECK(m.gapMax > 100.f); CHECK(std::fabs(m.gapAtLast - 0.5f * 241.f) < 1e-2f); CHECK_EQ(m.gapLastTick, 668 + kTrailAfter);
+    CHECK(m.maxY > m.minY); CHECK(m.maxX >= 10.f + 908.f);
+    auto m0 = buildTrails(sim, real, 569, 569, 0);                             // after <= 0: to the end
+    CHECK(!m0.cutAtDivergence); CHECK_EQ(m0.lastTick, 1999);
+    auto L = trailLegend(m);
+    CHECK(L.size() >= 3); CHECK(L[0].find("GREEN = real playback") != std::string::npos); CHECK(L[0].find("RED = silent replay") != std::string::npos);
+    CHECK(L[1].find("tick 668") != std::string::npos); CHECK(L[2].find("569") != std::string::npos);
+}
+
+TEST(trails_of_a_run_that_ended_early_and_thinning) {
+    auto real = trailRealSeries(30000);
+    std::vector<Sample> sim(real.s.begin(), real.s.begin() + 9000);           // the silent replay died at tick 8999
+    for (int t = 8000; t < 9000; t++) sim[size_t(t)].x1 -= 3.f;
+    auto m = buildTrails(sim, real, -1, -1);
+    CHECK(m.valid); CHECK_EQ(m.firstDiff, 8000); CHECK_EQ(m.lastTick, 8000 + kTrailAfter);
+    CHECK(m.real.size() <= kTrailMaxPoints + 3); CHECK(m.silent.size() <= kTrailMaxPoints + 3);
+    int near = 0;
+    for (auto const& p : m.real) if (p.tick >= 8000 - 120) near++;
+    CHECK_EQ(near, 120 + 1 + kTrailAfter);                                      // every tick near the first difference is kept
+    CHECK_EQ(m.real.back().tick, m.lastTick);
+    // the red trail ends where the silent run ended
+    auto m2 = buildTrails(sim, real, -1, -1, 5000);
+    CHECK_EQ(m2.silent.back().tick, 8999); CHECK_EQ(m2.real.back().tick, 13000); CHECK_EQ(m2.lastTick, 13000);
+    auto L = trailLegend(m2);
+    bool ends = false;
+    for (auto const& l : L) if (l.find("The red trail ends at tick 8999") != std::string::npos) ends = true;
+    CHECK(ends);
+    // no data: nothing is built
+    TickSeries none;
+    CHECK(!buildTrails(sim, none, -1, -1).valid);
+    CHECK(!buildTrails({}, real, -1, -1).valid);
+}
+
+TEST(trail_views_contain_the_points_and_enlarge_a_tiny_gap) {
+    auto real = trailRealSeries(900);
+    std::vector<Sample> sim = real.s;
+    for (int t = 600; t < 900; t++) sim[size_t(t)].y1 += 0.01f * float(t - 599);
+    auto m = buildTrails(sim, real, -1, -1);
+    const float W = 360.f, H = 200.f, M = 10.f;
+    auto all = trailFitAll(m, W, H, M);
+    for (auto const& p : m.real) {
+        const float sx = (p.x - all.cx) * all.scale, sy = (p.y - all.cy) * all.scale;
+        CHECK(std::fabs(sx) <= W * 0.5f - M + 0.01f); CHECK(std::fabs(sy) <= H * 0.5f - M + 0.01f);
+    }
+    auto zoom = trailFitTicks(m, 540, m.lastTick, W, H, M);
+    CHECK(zoom.scale > all.scale);                                              // the window on the divergence is bigger than the whole level view
+    for (auto const& p : m.silent) {
+        if (p.tick < 540 || p.tick > m.lastTick) continue;
+        CHECK(std::fabs((p.x - zoom.cx) * zoom.scale) <= W * 0.5f - M + 0.01f); CHECK(std::fabs((p.y - zoom.cy) * zoom.scale) <= H * 0.5f - M + 0.01f);
+    }
+    auto flat = trailFitTicks(m, 0, 3, W, H, M, 90.f);                          // 4 points in a row: the minimum extent keeps the scale finite
+    CHECK(flat.scale > 0.f && flat.scale <= (W - 2 * M) / 90.f + 1e-4f);
+    auto nothing = trailFitTicks(m, 100000, 200000, W, H, M);                   // no point in the range: the whole view
+    CHECK(std::fabs(nothing.scale - all.scale) < 1e-6f);
 }

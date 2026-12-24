@@ -134,9 +134,16 @@ struct SilentCfg {
     bool visEachTick = false;       // preUpdateVisibility(dt) + updateVisibility(dt) before every step
     bool forceDamage = false;       // GJBaseGameLayer::m_ignoreDamage = false before every step
     int warmup = 0;                 // update() calls with a tiny dt (no physics step) after every restart: frames of the game loop that run before the first step
+    // v0.4.12: WHEN the game's own clock (the director's action manager) moves relative to the physics. In the real game the scheduler updates the action manager ONCE per display
+    // frame, with that frame's dt, BEFORE the layer's update() takes its 4 steps; the silent replay either never moves it or moves it one tick after every tick. These set-ups copy the
+    // real order. Measurements of the probe only (a set-up is adopted only when it equals the real playback, and the baseline gate still decides).
+    bool clockBefore = false;       // actionClock one tick BEFORE every step (one update() call per tick)
+    int frameClock = 0;             // display frames only: 1 = 1/60 s per real display frame before each group, 2 = the recorded dt of each real display frame before each group, 3 = the recorded dt after each group
+    int preAdvance = 0;             // ticks of manager time added after every restart (the real playback starts its first frame with some already gone)
     bool operator==(SilentCfg const& o) const {
         return practiceOff == o.practiceOff && actionClock == o.actionClock && direct == o.direct && noStepFix == o.noStepFix && syncHold == o.syncHold &&
-               verifyAnticheat == o.verifyAnticheat && rebuildSections == o.rebuildSections && resetActive == o.resetActive && visEachTick == o.visEachTick && forceDamage == o.forceDamage && warmup == o.warmup;
+               verifyAnticheat == o.verifyAnticheat && rebuildSections == o.rebuildSections && resetActive == o.resetActive && visEachTick == o.visEachTick && forceDamage == o.forceDamage && warmup == o.warmup &&
+               clockBefore == o.clockBefore && frameClock == o.frameClock && preAdvance == o.preAdvance;
     }
     bool operator!=(SilentCfg const& o) const { return !(*this == o); }
 };
@@ -223,6 +230,12 @@ struct State {
     ProbeState probe;                      // v0.4.4: see ProbeState
     ReplayState replay;
     gdfwr::RealTrace trace;                // v0.3.2: the last real playback, one entry per processCommands call (Jobs.cpp replayBegin / replayEnd)
+    // v0.4.12: the real playback BEFORE the last one (same macro, same level), kept to ask whether the game repeats itself; realVsReal = the lines of that comparison (empty: none was made)
+    gdfwr::TickSeries prevSeries;
+    std::vector<float> prevFrameDt;
+    uint64_t prevMacroHash = 0;
+    int64_t prevLevelId = 0;
+    std::vector<std::string> realVsReal;
     StepStats stepStats;                   // v0.3.2: the steps of the silent replay (reset when a verification run starts)
     SimCallStats simCalls;                 // v0.3.2: the processCommands calls the hook saw while the silent replay ran
     StepMode stepMode = StepMode::Direct;  // set by calibrateStepper at the start of every verification
@@ -239,6 +252,15 @@ struct State {
     bool warmupBad = false;                // v0.4.4: a warm-up call of the last restartForSim took a physics step (the set-up is not what it says)
     bool practiceWas = false;
     long actionTicks = 0;                  // ticks after which the action manager was advanced (diagnostics / tests)
+    double actionTime = 0;                 // v0.4.12: seconds the silent replay has added to the action manager since the last restart
+    // v0.4.12: the display frames of the real playback for the frame-clock set-ups (SilentCfg::frameClock): the dt of each frame and the frame of each group of ticks. Copied from
+    // `trace` when a run needs them (Bridge.cpp frameClockPrepare); framePos = the first display frame whose time has not been given to the manager yet; frameGroupIdx = the group of the next stepFrame.
+    std::vector<float> frameDts;
+    std::vector<uint32_t> groupFrame;
+    size_t frameClockKey = 0;
+    uint32_t framePos = 0;
+    size_t frameGroupIdx = 0;
+    bool hiddenOn = true;                  // v0.4.12: the traces carry the hidden values of the game (setting "record-hidden-state", read when a playback / an analysis starts; Hidden.cpp)
     // v0.3.7: this mod measures 240 TPS physics only. True when the start-up check saw the game's level clock take EVERY probe step by exactly one tick
     // (1/240 s): from then on a step that did not (a step lost, or a step of another length) makes the run it belongs to worthless (stepWasInexact).
     bool stepClockOk = false;

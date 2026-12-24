@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <asp/fs/Path.hpp>
@@ -24,6 +25,10 @@ struct ccColor3B { uint8_t r, g, b; };
 struct ccColor4B { uint8_t r, g, b, a; };
 struct ccColor4F { float r, g, b, a; };
 class CCObject { public: virtual ~CCObject() = default; CCObject* autorelease() { return this; } void retain() {} void release() {} };
+class CCArray { public: unsigned count() { return unsigned(m_items.size()); } std::vector<CCObject*> m_items; };
+class CCInteger : public CCObject { public: explicit CCInteger(int v = 0) : m_v(v) {} int getValue() const { return m_v; } int m_v; };
+class CCAction : public CCObject { public: int getTag() { return m_tag; } virtual bool isDone() { return false; } int m_tag = 0; };
+class CCActionInterval : public CCAction { public: float getElapsed() { return m_elapsed; } virtual float getDuration() { return m_duration; } float m_elapsed = 0, m_duration = 0; };
 using SEL_MenuHandler = void (CCObject::*)(CCObject*);
 #define menu_selector(f) (static_cast<cocos2d::SEL_MenuHandler>(reinterpret_cast<void (cocos2d::CCObject::*)(cocos2d::CCObject*)>(&f)))
 #define schedule_selector(f) (&f)
@@ -42,6 +47,12 @@ public:
     void setPositionY(float v) { m_py = v; }
     CCPoint getPosition() { return {m_px, m_py}; }
     CCNode* getParent() { return nullptr; }
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+    CCArray* getChildren() { return m_children.m_items.empty() ? nullptr : &m_children; }   // v0.4.12 (optional): the census of the player's nodes
+    unsigned numberOfRunningActions() { return m_runningActions; }
+    CCArray m_children;
+    unsigned m_runningActions = 0;
+#endif
     CCPoint convertToWorldSpace(CCPoint const& p) { return p; }   // the real ones: cocos2d-x CCNode
     CCPoint convertToNodeSpace(CCPoint const& p) { return p; }
     float getPositionX() { return m_px; }
@@ -85,16 +96,47 @@ class CCDrawNode : public CCNode {
 public:
     static CCDrawNode* create() { return new CCDrawNode; }
     void drawPolygon(CCPoint*, unsigned, ccColor4F const&, float, ccColor4F const&) {}
+    void drawSegment(CCPoint const&, CCPoint const&, float, ccColor4F const&) {}
+    void drawDot(CCPoint const&, float, ccColor4F const&) {}
+    void clear() {}
 };
 class CCTexture2D : public CCObject {};
 class CCTextureCache { public: static CCTextureCache* get() { static CCTextureCache c; return &c; } CCTexture2D* addImage(char const*, bool skipSuffix) { (void)skipSuffix; return nullptr; } };
 class CCMenuItem : public CCNode { public: virtual void setEnabled(bool) {} };   // cocos2d::CCMenuItem::setEnabled (v0.4.8: the Save point button)
 class CCMenuItemSprite : public CCMenuItem { public: void setNormalImage(CCNode*) {} };
-class CCArray { public: unsigned count() { return unsigned(m_items.size()); } std::vector<CCObject*> m_items; };   // v0.4.4: tests put objects into it (CCArrayExt below returns them)
+// (CCArray: defined before CCNode)
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+class CCDictionary : public CCObject {   // v0.4.12 (optional): the player's internal actions are a dictionary keyed by int
+public:
+    unsigned count() { return unsigned(m_items.size()); }
+    CCArray* allKeys() { m_keys.m_items.clear(); for (auto& kv : m_items) m_keys.m_items.push_back(new CCInteger(kv.first)); return &m_keys; }
+    CCObject* objectForKey(intptr_t k) { auto it = m_items.find(int(k)); return it == m_items.end() ? nullptr : it->second; }
+    std::map<int, CCObject*> m_items;
+    CCArray m_keys;
+};
+// the scheduler's action manager keeps its running actions in a hash table (uthash): one element per target
+struct _ccArray { unsigned int num = 0, max = 0; CCObject** arr = nullptr; };
+struct UT_hash_handle { void* next = nullptr; };
+struct _hashElement { _ccArray* actions = nullptr; CCObject* target = nullptr; unsigned actionIndex = 0; UT_hash_handle hh; };
+#endif   // v0.4.4: tests put objects into it (CCArrayExt below returns them)
 class CCScheduler { public: bool isTargetPaused(CCObject*) { return false; } void pauseTarget(CCObject*) {} void resumeTarget(CCObject*) {} };
 class CCScene : public CCNode {};
-class CCActionManager { public: void update(float) { updates()++; } static long& updates() { static long n = 0; return n; } };   // v0.3.7: counts the calls, so a fake game can depend on "game time" that the action manager measures
-class CCDirector { public: static CCDirector* get() { static CCDirector d; return &d; } CCSize getWinSize() { return {569, 320}; } CCScene* getRunningScene() { return nullptr; } CCScheduler* getScheduler() { static CCScheduler s; return &s; } CCActionManager* getActionManager() { static CCActionManager a; return &a; } };
+class CCActionManager {
+public:
+    virtual ~CCActionManager() = default;
+    virtual void update(float dt) { updates()++; time() += double(dt); }
+    static long& updates() { static long n = 0; return n; }
+    static double& time() { static double t = 0; return t; }   // v0.4.12: the seconds the manager was moved by (tests)
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+protected:
+    _hashElement* m_pTargets = nullptr;   // v0.4.12 (optional): protected, as in cocos2d-x
+#endif
+};   // v0.3.7: counts the calls, so a fake game can depend on "game time" that the action manager measures
+class CCDirector { public: static CCDirector* get() { static CCDirector d; return &d; } CCSize getWinSize() { return {569, 320}; } CCScene* getRunningScene() { return nullptr; } CCScheduler* getScheduler() { static CCScheduler s; return &s; } CCActionManager* getActionManager() { static CCActionManager a; return &a; }
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+    float getDeltaTime() { return 1.f / 60.f; } unsigned getTotalFrames() { return 7; }   // v0.4.12 (optional)
+#endif
+};
 }  // namespace cocos2d
 
 namespace geode {
@@ -285,10 +327,24 @@ struct GameObject : cocos2d::CCNode {
 #else
 struct GameObject : cocos2d::CCNode { int m_objectID = 0; };
 #endif
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+struct GJActionManager : cocos2d::CCNode { cocos2d::CCDictionary* m_internalActions = nullptr; };   // v0.4.12 (optional)
+#endif
 struct PlayerObject : GameObject {      // v0.4.11: like the real class, a GameObject (m_objectRect, m_orientedBox ... for the probe)
     std::map<int, bool> m_holdingButtons;  // 2.2091 a map keyed by PlayerButton, not an array
 #ifndef GDFWR_STUB_NO_PROBE_MEMBERS
     GameObject* m_lastActivatedPortal = nullptr;   // v0.4.11 probe (optional)
+#endif
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS   // v0.4.12: the members that src/game/Hidden.cpp reads (all OPTIONAL: it must also compile without a single one of them)
+    double m_slopeRotation = 0, m_slideSlopeAngle = 0, m_totalTime = 0, m_slopeStartTime = 0, m_slopeEndTime = 0, m_lastLandTime = 0, m_lastJumpTime = 0, m_slopeCenterOffset = 0;
+    float m_slopeAngle = 0, m_slopeAngleRadians = 0, m_rotationSpeed = 0, m_rotateSpeed = 0, m_lastRotation = 0, m_lastMovedTime = 0;
+    bool m_isRotating = false, m_isOnSlope = false, m_wasOnSlope = false, m_isCollidingWithSlope = false, m_slopeIsDownhill = false;
+    int m_slopeJumpCount = 0, m_stateOnGround = 0, m_collidingWithSlopeId = 0;
+    GameObject* m_currentSlope = nullptr;
+    std::unordered_map<int, GameObject*> m_potentialSlopeMap;
+    cocos2d::CCNode* m_mainLayer = nullptr;
+    cocos2d::CCSprite* m_iconSprite = nullptr;
+    GJActionManager* m_actionManager = nullptr;
 #endif
     double m_yVelocity = 0;
     float m_playerSpeed = 0, m_gravityMod = 1;
@@ -296,7 +352,12 @@ struct PlayerObject : GameObject {      // v0.4.11: like the real class, a GameO
         m_isSpider = false, m_isSwing = false, m_isOnGround = false, m_isDashing = false, m_isGoingLeft = false, m_isDead = false;   // initialised: the state hash reads them
 };
 struct CheckpointObject : cocos2d::CCObject {};
-struct GJGameState { double m_levelTime = 0; float m_timeWarp = 1; bool m_isDualMode = false; };
+struct GJGameState {
+    double m_levelTime = 0; float m_timeWarp = 1; bool m_isDualMode = false;
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS   // v0.4.12 (optional, read by src/game/Hidden.cpp)
+    double m_totalTime = 0; unsigned m_commandIndex = 0, m_pauseCounter = 0; std::unordered_map<int, int> m_tweenActions; std::vector<int> m_dynamicMoveActions; cocos2d::CCPoint m_cameraPosition;
+#endif
+};
 struct LevelSettingsObject { bool m_twoPlayerMode = false, m_startDual = false; };
 struct EndPortalObject : GameObject {};
 namespace geode { template <class T, class U> T typeinfo_cast(U* p) { return dynamic_cast<T>(p); } }

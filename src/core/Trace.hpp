@@ -105,6 +105,9 @@ inline constexpr int kMaxFrameTicks = 16;
 std::vector<uint8_t> frameShapeOf(RealTrace const& tr);
 // The group size to use after the shape has run out (the silent replay may run longer than the playback): the most common size in the shape, 1 for an empty one.
 int frameShapeDefault(std::vector<uint8_t> const& shape);
+// v0.4.12: the display frame (RealTrace::frame) in which each group of frameShapeOf() ran: the frame of the group's first call. Same length as frameShapeOf(tr), empty when that is empty.
+// Frames in between that ran no step (and the frames before the first step) are not in the list: their time is the difference of two consecutive entries.
+std::vector<uint32_t> frameOfGroups(RealTrace const& tr);
 
 // Facts about HOW the real game called processCommands (the "frame structure").
 struct TraceStats {
@@ -247,6 +250,7 @@ struct TraceInput {
     bool clickBetweenSteps = false;    // the mod setting "Clicks are exact to 1 tick"
     std::string modVersion;
     float eps = kTraceEpsilon;
+    std::vector<std::string> chunkNames;   // v0.4.12: the members of the SDK's player class in each 32-byte chunk (the game fills it; empty = unknown)
 };
 struct TraceReport {
     bool compared = false;
@@ -256,6 +260,8 @@ struct TraceReport {
     std::vector<std::string> result;   // for the result screen
     std::vector<std::string> log;      // everything, one Geode log line each
     std::string callsCsv, compareCsv;  // the numbers (empty unless compared)
+    std::string variablesCsv, framesCsv;   // v0.4.12: the hidden values that differ (empty when none), and the display frames of the real playback
+    int visibleFirst = -1;             // v0.4.12: earliestVisibleDifference() (-1 = none, or no comparison)
     std::string headline;              // one line
 };
 TraceReport buildTraceReport(TraceInput const& in);
@@ -291,5 +297,74 @@ std::string diagCompareText(DiagCompare const& d);
 // The lines for the log and the result screen: where the values first differ, and a table of the ticks around `at` (-1 = none) with both sides' rotation, hit box and vehicle.
 // Empty when the game did not give the values.
 std::vector<std::string> diagnosticLines(std::vector<Sample> const& sim, TickSeries const& real, int at, int before = 8, int after = 4);
+
+// ---- v0.4.12: the hidden state of the game, tick by tick (analysis/Ext.hpp) --------------------------------------------------------------------------------------------
+// Sample::ext holds about 115 named values of the player, the layer and the scheduler, and a hash of every 32 bytes of the player object's memory. Nothing here decides anything.
+// The report shows the values that differ between the two runs EARLIEST: a difference that starts before the first visible one is the cause or a witness of it, the visible one a symptom.
+char const* extName(int id);                          // "SlopeRotation" (the short name: csv column, report)
+char const* extText(int id);                          // "PlayerObject::m_slopeRotation"
+ExtKind extKind(int id);
+bool extDiffers(int id, float a, float b);            // false when either side is NaN (not read)
+std::string extValueText(int id, float v);            // "n/a" for NaN; a whole number for flags and counts
+
+struct RunList {                                      // the first few runs of consecutive differing ticks: [a, b]
+    std::vector<std::pair<int, int>> runs;
+    bool more = false;                                // there were more runs than are kept
+    void add(int tick);                               // ticks must be added in increasing order
+    std::string text(size_t maxRuns = 6) const;       // "569-668, 700, 712-713"
+};
+struct VarDiff {
+    int id = -1;
+    int first = -1;                                   // first compared tick at which the two sides differ (-1 = never)
+    float sim = 0, real = 0;                          // the values there
+    int count = 0, compared = 0;                      // ticks that differ, ticks compared (both sides had the value)
+    bool fromStart = false;                           // differs at the very first compared tick: a constant offset or a different history, not an event
+    RunList runs;
+};
+struct ChunkDiff {
+    int chunk = 0;                                    // bytes [chunk * 32, chunk * 32 + 32) of the player object
+    int first = -1;
+    int count = 0, compared = 0;
+    bool fromStart = false;
+    uint16_t sim = 0, real = 0;                       // the hashes at the first difference
+    RunList runs;
+};
+struct VarCompare {
+    bool haveVars = false, haveChunks = false;        // anything was compared at all
+    int compared = 0;                                 // ticks with Ext on both sides
+    int firstTick = -1, lastTick = -1;                // the first and the last of them
+    std::vector<VarDiff> vars;                        // only those that differ: events first (earliest first), then the ones that differ from the first tick on
+    std::vector<ChunkDiff> chunks;                    // the same for the memory chunks
+};
+// upTo: only the ticks 0..upTo take part.
+VarCompare compareVariables(std::vector<Sample> const& sim, TickSeries const& real, int upTo = 1 << 30);
+// The lines for the log and the result screen. chunkNames[k] = the members of the SDK's class that lie in chunk k, as text ("" = none known); it may be empty or shorter.
+std::vector<std::string> variableLines(VarCompare const& c, std::vector<std::string> const& chunkNames, size_t maxVars = 30, size_t maxChunks = 20);
+// Names of the two kinds of differences for the one-line summary: "tick 569: SlopeRotation (silent 0.000, real 45.070)" ("" when no named value differs as an event).
+std::string earliestVariableText(VarCompare const& c);
+// The tick of that earliest difference (-1 = none).
+int earliestVariableTick(VarCompare const& c);
+// The numbers: tick, then silent/real of the values that differ (events first, at most maxCols columns), then silent/real of the chunk hashes (hex). Empty when nothing differs.
+std::string variablesCsvOf(std::vector<Sample> const& sim, TickSeries const& real, VarCompare const& c, size_t maxCols = 48, size_t maxChunkCols = 12);
+// The earliest tick at which the two runs differ in something the game decides with or draws: a position or speed (the gate's values), the rotation, the hit box or the vehicle.
+// -1 when there is no such tick. (The hidden values are not in it: many differ early for reasons that decide nothing.)
+int earliestVisibleDifference(TraceCompare const& cmp, DiagCompare const& d);
+
+// ---- v0.4.12: the display frames of the real playback ------------------------------------------------------------------------------------------------------------------------
+struct FrameTimeStats {
+    size_t frames = 0;                                // display frames with a dt
+    double sum = 0, minDt = 0, maxDt = 0, meanDt = 0, medianDt = 0, stdDt = 0;
+    size_t off = 0;                                   // frames whose dt is more than 0.5 ms away from the median
+};
+FrameTimeStats frameTimeStats(RealTrace const& tr);
+std::string framesCsvOf(RealTrace const& tr);         // frame,dt,time_start,steps,first_tick,last_tick
+std::vector<std::string> frameTimeLines(RealTrace const& tr);
+
+// ---- v0.4.12: the real playback against the real playback before it ---------------------------------------------------------------------------------------------------------
+// If two real playbacks of the same macro on the same level differ, the game itself is not reproducible and no silent replay can be expected to equal both. The lines say so, or that
+// the two are equal. `earlier` is tickSeries() of the earlier playback, `now` the new one; the frame dts are RealTrace::frameDt of each (they may be empty).
+// Empty when one of the two series has no data.
+std::vector<std::string> realVsRealLines(TickSeries const& earlier, TickSeries const& now, std::vector<float> const& earlierFrameDt, std::vector<float> const& nowFrameDt,
+                                         std::vector<std::string> const& chunkNames);
 
 }  // namespace gdfwr

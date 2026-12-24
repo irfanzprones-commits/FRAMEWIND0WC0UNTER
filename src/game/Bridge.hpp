@@ -17,7 +17,8 @@ gdfwr::LevelInfo captureLevel(PlayLayer* pl);
 uint64_t levelHash(GJGameLevel* level);
 std::vector<float> randomTriggerXs(PlayLayer* pl);
 uint64_t stateHash(PlayLayer* pl);              // state at the START of a tick (Part 3 / 4.10)
-gdfwr::Sample sampleOf(PlayLayer* pl);
+// withExt (v0.4.12): the sample also carries the hidden values of the game (Hidden.hpp, analysis/Ext.hpp); only the traces that are compared in the report ask for it.
+gdfwr::Sample sampleOf(PlayLayer* pl, bool withExt = false);
 // v0.4.11: the vehicle of a player as one number: 0 cube, 1 ship, 2 ufo, 3 ball, 4 wave, 5 robot, 6 spider, 7 swing; +8 when it is upside down, +16 when it is sideways
 // (the same numbers as routeSnapshot's modes). A DIAGNOSTIC value of the trace (Sample::mode1): shown in the report, never compared, never decides anything.
 int vehicleCode(PlayerObject* p);
@@ -50,6 +51,7 @@ struct FrameTick {
 struct FrameRun {
     int first = 0, n = 0;              // the ticks [first, first + n)
     bool wantSample = false;
+    bool wantExt = false;              // v0.4.12: the samples also carry the hidden values (for the ticks below kExtMaxCalls)
     int hashFrom = INT_MAX;            // stateHash from this tick on
     int physFrom = -1, physTo = -1;    // physicsHash in this range of ticks
     std::vector<FrameTick> ticks;      // n entries

@@ -19,6 +19,7 @@
 #include "core/Trace.hpp"
 #include "game/FwAdapter.hpp"
 #include "game/FwJob.hpp"
+#include "game/Hidden.hpp"
 #include "game/Probe.hpp"
 #include "ui/Overlays.hpp"
 
@@ -51,6 +52,7 @@ struct FakeGame : PlayLayer {
                                             // player at or beyond it: with one step per update() call that is the next step, in a display frame of 4 steps up to 4 steps later (Wave challenge 11)
     float activeX = 0;
     int updateCalls = 0;
+    std::vector<double> mgrAtUpdate;        // v0.4.12: the seconds the game's action manager had been moved by when each update() call began
     int killIfShipAtTick = -1;              // v0.4.10: the player dies in the step of this tick if it is a ship by then (one step per update() call: the portal came earlier, so it is; in display frames not yet)
     int liftUnlessRebuiltFrom = -1;         // v0.4.10: from this tick on the player is 30 units higher unless the game has rebuilt its active-object list (m_resetActiveObjects) at least once in this run:
                                             // a quirk that only the silent set-up "active list rebuilt in every step" cures, whatever the way of stepping
@@ -139,6 +141,7 @@ struct FakeGame : PlayLayer {
         int n = int(std::lround(double(dt) * 240.0));
         if (stepOnTinyDt && n < 1) n = 1;
         updateCalls++;
+        mgrAtUpdate.push_back(cocos2d::CCActionManager::time());
         for (int i = 0; i < n; i++) {
             G::simPre(this, tick);
             step();
@@ -1292,6 +1295,165 @@ static void testProbeVariantTable() {
     for (int i = 0; i < G::kProbeVariantCount; i++) CHECK_EQ(G::probeVariantAdoptable(i), i >= 1 && i <= 11);
 }
 
+// ---- v0.4.12: WHEN the game's own clock (the director's action manager) moves relative to the physics ----------------------------------------------------------------------------
+// The real game's scheduler moves the manager once per display frame, with that frame's dt, BEFORE the layer's update() takes its steps. The set-ups copy that order; the fake game notes
+// the manager's time at the start of every update() call, so the order and the amounts are visible.
+static RealTrace framesTrace(std::vector<float> const& dts) {
+    RealTrace tr;
+    tr.begin(0x1234, 77, "Fake", 2);
+    for (size_t g = 0; g < dts.size(); g++) {
+        for (int k = 0; k < 4; k++) {
+            const int t = int(g) * 4 + k;
+            int idx = tr.beginCall(t, double(t), 1.f / 240.f, 1.f, k == 3 ? TraceFlag::LastTick : uint8_t(0), Sample{});
+            tr.endCall(idx, double(t));
+        }
+        tr.noteFrame(dts[g]);
+    }
+    tr.finish(TraceEnd::Completed);
+    return tr;
+}
+static void testTheGameClockSetUpsMoveTheManagerInTheRealOrder() {
+    auto& S = G::State::get();
+    auto mgr = [] { return cocos2d::CCActionManager::time(); };
+    const double kStepS = 1.0 / 240.0;
+    {   // one update() call per tick
+        Rig r; useUpdateStepping(r);
+        S.cfg = {};
+        G::restartForSim(&r.game);
+        r.game.mgrAtUpdate.clear();
+        double t0 = mgr();
+        for (int i = 0; i < 8; i++) G::stepTick(&r.game);
+        CHECK(std::fabs(mgr() - t0) < 1e-9);                                                      // the default: the manager never moves
+        S.cfg = {}; S.cfg.actionClock = true;
+        G::restartForSim(&r.game); r.game.mgrAtUpdate.clear(); t0 = mgr();
+        for (int i = 0; i < 5; i++) G::stepTick(&r.game);
+        for (int i = 0; i < 5; i++) CHECK(std::fabs(r.game.mgrAtUpdate[size_t(i)] - t0 - double(i) * kStepS) < 1e-7);   // after the step: the step i sees i ticks
+        S.cfg = {}; S.cfg.clockBefore = true;
+        G::restartForSim(&r.game); r.game.mgrAtUpdate.clear(); t0 = mgr();
+        for (int i = 0; i < 5; i++) G::stepTick(&r.game);
+        for (int i = 0; i < 5; i++) CHECK(std::fabs(r.game.mgrAtUpdate[size_t(i)] - t0 - double(i + 1) * kStepS) < 1e-7);   // before the step: the step i sees i + 1 ticks
+        CHECK(std::fabs(mgr() - t0 - 5.0 * kStepS) < 1e-7);
+        S.cfg = {}; S.cfg.actionClock = true; S.cfg.preAdvance = 3;
+        t0 = mgr();
+        G::restartForSim(&r.game);
+        CHECK(std::fabs(mgr() - t0 - 3.0 * kStepS) < 1e-7);                                       // after every restart, ticks of manager time that were already gone
+        r.game.mgrAtUpdate.clear();
+        G::stepTick(&r.game);
+        CHECK(std::fabs(r.game.mgrAtUpdate[0] - t0 - 3.0 * kStepS) < 1e-7);
+        S.cfg = {};
+    }
+    {   // display frames: the recorded dt of each frame goes to the manager before / after the frame's steps, or 1/60 s per frame
+        std::vector<float> dts;
+        for (int g = 0; g < 300; g++) dts.push_back(1.f / 60.f + 0.0001f * float(g % 5));
+        for (int mode = 0; mode <= 3; mode++) {
+            Rig r; useUpdateStepping(r);
+            S.trace = framesTrace(dts);
+            S.frameShape = gdfwr::frameShapeOf(S.trace); S.frameDefault = 4;
+            CHECK_EQ(S.frameShape.size(), size_t(300));
+            S.cfg = {}; S.cfg.frameClock = mode;
+            r.sim.useFrameShape(true);
+            CHECK(r.sim.framed());
+            r.game.mgrAtUpdate.clear();                                                               // (the start-up probe of the stepper called update() as well)
+            const double t0 = mgr();
+            auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 1);
+            CHECK(rep.end == F::Termination::LevelEnd);
+            CHECK(r.game.mgrAtUpdate.size() >= 12);
+            double cum = 0;
+            for (size_t g = 0; g < 12 && g < r.game.mgrAtUpdate.size(); g++) {
+                const double seen = r.game.mgrAtUpdate[g] - t0;
+                double want = 0;
+                if (mode == 1) want = double(g + 1) / 60.0;
+                if (mode == 2) want = cum + double(dts[g]);
+                if (mode == 3) want = cum;
+                    CHECK(std::fabs(seen - want) < 1e-6);
+                cum += double(dts[g]);
+            }
+            CHECK(r.sim.lastFullRun().setup.find("display-frame stepping") != std::string::npos);
+            S.frameShape.clear(); S.frameDefault = 1; S.frameMode = false; S.trace = RealTrace{}; S.cfg = {};
+        }
+    }
+    // the words of the set-ups
+    G::SilentCfg c, base;
+    c.clockBefore = true; CHECK(G::describeCfg(c, base).find("BEFORE every tick") != std::string::npos);
+    c = base; c.frameClock = 2; CHECK(G::describeCfg(c, base).find("recorded dt of each real display frame, before") != std::string::npos);
+    c = base; c.frameClock = 3; CHECK(G::describeCfg(c, base).find("after the frame's steps") != std::string::npos);
+    c = base; c.preAdvance = 4; CHECK(G::describeCfg(c, base).find("4 tick(s) of game clock added after every restart") != std::string::npos);
+    c = base; c.frameClock = 1; CHECK(!(c == base)); c = base; c.clockBefore = true; CHECK(!(c == base)); c = base; c.preAdvance = 1; CHECK(!(c == base));
+    // the probe rows for them exist, are measurements only and are made from the user's settings
+    for (int id = 16; id <= 25; id++) { CHECK(std::string(G::probeVariantName(id)) != "?"); CHECK(!G::probeVariantAdoptable(id)); }
+    CHECK(G::probeVariantCfg(16, base).clockBefore && !G::probeVariantCfg(16, base).actionClock);
+    CHECK_EQ(G::probeVariantCfg(17, base).frameClock, 1); CHECK_EQ(G::probeVariantCfg(18, base).frameClock, 2); CHECK_EQ(G::probeVariantCfg(19, base).frameClock, 3);
+    CHECK(G::probeVariantCfg(20, base) == base && G::probeVariantCfg(21, base) == base);
+    for (int id = 22; id <= 25; id++) CHECK(G::probeVariantCfg(id, base).actionClock && G::probeVariantCfg(id, base).preAdvance == (1 << (id - 22)));
+}
+
+// ---- v0.4.12: the hidden state of the game -----------------------------------------------------------------------------------------------------------------------------------
+static void testTheHiddenStateIsReadAndNeverComparedByTheGate() {
+#ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS
+    auto& S = G::State::get();
+    Rig r;
+    r.sim.environment();
+    FakeGame& g = r.game;
+    g.p1.m_slopeRotation = 12.5; g.p1.m_isOnSlope = true; g.p1.m_slopeJumpCount = 3;
+    auto s0 = G::sampleOf(&g);
+    CHECK(s0.ext == nullptr);                                                                    // asked for nothing: no values
+    auto s1 = G::sampleOf(&g, true);
+    CHECK(s1.ext != nullptr);
+    if (s1.ext) {
+        CHECK(std::fabs(s1.ext->v[gdfwr::E_SlopeRotation] - 12.5f) < 1e-6f);
+        CHECK(s1.ext->v[gdfwr::E_IsOnSlope] == 1.f);
+        CHECK(s1.ext->v[gdfwr::E_SlopeJumpCount] == 3.f);
+        CHECK(s1.ext->chunkCount > 0);
+    }
+    // a value the game does not have is "not read" (NaN), never 0
+    CHECK(s1.ext && (std::isnan(s1.ext->v[gdfwr::E_ActIcon]) || s1.ext->v[gdfwr::E_ActIcon] == 0.f));   // the fake player has no icon node: not read (NaN) or no action, never garbage
+    // the gate does not look at them: two samples that differ only in the hidden values are equal
+    auto s2 = G::sampleOf(&g, true);
+    g.p1.m_slopeRotation = 99.0;
+    auto s3 = G::sampleOf(&g, true);
+    CHECK(!gdfwr::sampleDiffers(s2, s3, 0.f));
+    CHECK(gdfwr::extDiffers(gdfwr::E_SlopeRotation, s2.ext->v[gdfwr::E_SlopeRotation], s3.ext->v[gdfwr::E_SlopeRotation]));
+    // the setting, and the cap on the number of ticks that carry them
+    S.hiddenOn = true;
+    CHECK(G::hiddenWanted(0) && G::hiddenWanted(int(gdfwr::kExtMaxCalls) - 1) && !G::hiddenWanted(int(gdfwr::kExtMaxCalls)) && !G::hiddenWanted(-1));
+    S.hiddenOn = false;
+    CHECK(!G::hiddenWanted(0));
+    S.hiddenOn = true;
+    // names of the memory chunks: the member the chunk holds is named
+    auto names = G::hiddenChunkNames(&g);
+    CHECK(!names.empty());
+    bool named = false;
+    for (auto const& n : names) if (n.find("m_slopeRotation") != std::string::npos) named = true;
+    CHECK(named);
+    // the raw words: the first call lists every non-zero word, the next one only what changed, with the name of the member
+    std::vector<uint32_t> prev;
+    auto first = G::rawWordsText(&g.p1, &prev);
+    CHECK(!first.empty() && !prev.empty());
+    g.p1.m_slopeJumpCount = 7;
+    auto second = G::rawWordsText(&g.p1, &prev);
+    CHECK(second.find("m_slopeJumpCount") != std::string::npos);
+    auto third = G::rawWordsText(&g.p1, &prev);
+    CHECK(third.find("m_slopeJumpCount") == std::string::npos);                                  // nothing changed since
+    CHECK(!G::actionsText(&g).empty() && G::actionsText(&g).back() == '\n');
+    // a trial with wantTrace carries them in the samples of the first kExtMaxCalls ticks; the run itself is the same with and without
+    S.cfg = {};
+    auto rq = full();
+    auto rep = run(r.sim, macro({{5, 1}, {9, 0}}), rq, 1);
+    CHECK(rep.samples.size() > 10);
+    int withExt = 0;
+    for (auto const& smp : rep.samples) if (smp.ext) withExt++;
+    CHECK_EQ(withExt, int(std::min<size_t>(rep.samples.size(), gdfwr::kExtMaxCalls)));
+    S.hiddenOn = false;
+    auto rep2 = run(r.sim, macro({{5, 1}, {9, 0}}), full(), 2);
+    int withExt2 = 0;
+    for (auto const& smp : rep2.samples) if (smp.ext) withExt2++;
+    CHECK_EQ(withExt2, 0);
+    CHECK(rep.hashes == rep2.hashes);                                                            // reading the game changes nothing in it
+    CHECK_EQ(rep.endTick, rep2.endTick);
+    S.hiddenOn = true;
+#endif
+}
+
 // ---- v0.4.10: the real playback FINISHED the level, and the silent replay of the first try does not follow it -------------------------------------------------------------------
 // The fake game run in the display frames of `shape` (with the quirks `quirks` gives it) and recorded the way the hook records a real playback of `file`: one call per tick, isLastTick on the
 // last call of a frame. The macro is the one of jobFile().
@@ -1708,6 +1870,8 @@ int main() {
     testSimulatedRestartsAndTheFinalRestartAreNotAttempts();
     testTheGameLockAppliesAnAdoptedSetUpAndTheSetUpTextSaysSo();
     testProbeVariantTable();
+    testTheGameClockSetUpsMoveTheManagerInTheRealOrder();
+    testTheHiddenStateIsReadAndNeverComparedByTheGate();
     testTheJobTriesDisplayFramesWhenTheFirstTryDiesAndSaysSoWhenBothWaysFail();
     testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt();
     testTheRealRecorderTakesASecondWindowAroundOneTick();

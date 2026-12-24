@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 
+#include "Hidden.hpp"
 #include "analysis/Route.hpp"
 
 using namespace geode::prelude;
@@ -192,6 +193,7 @@ bool RealEngineSimulator::stepNextFrame(gdfwr::fw::TrialRequest const& rq, int t
     A.shapeIdx++;
     fr.n = std::clamp(fr.n, 1, gdfwr::kMaxFrameTicks);
     fr.wantSample = rq.wantTrace;
+    fr.wantExt = rq.wantTrace && State::get().hiddenOn;   // v0.4.12: the hidden values of the game are recorded next to the position (report only)
     fr.hashFrom = rq.wantTrace ? 0 : (!rq.toCompletion && rq.baselineHashes && rq.rejoinAfterTick >= 0) ? rq.rejoinAfterTick : INT_MAX;
     fr.physFrom = rq.physFrom;
     fr.physTo = rq.physTo;
@@ -274,7 +276,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         uint64_t h = 0;
         if (needHash) h = ft ? ft->hash : stateHash(m_pl);
         rep.finalHash = h;
-        if (rq.wantTrace) { rep.hashes.push_back(h); rep.samples.push_back(ft ? ft->sample : sampleOf(m_pl)); }
+        if (rq.wantTrace) { rep.hashes.push_back(h); rep.samples.push_back(ft ? ft->sample : sampleOf(m_pl, hiddenWanted(t))); }
         if (rq.physFrom >= 0 && t >= rq.physFrom && t <= rq.physTo) {
             if (rep.physFrom < 0) rep.physFrom = t;
             rep.physHashes.push_back(ft ? ft->physHash : physicsHash(m_pl));

@@ -625,6 +625,372 @@ std::vector<std::string> diagnosticLines(std::vector<Sample> const& sim, TickSer
     return v;
 }
 
+// ---- v0.4.12: the hidden state of the game (see Trace.hpp, analysis/Ext.hpp) ------------------------------------------------------------------------------------------------------
+namespace {
+struct ExtInfo { char const* name; char const* text; ExtKind kind; };
+constexpr ExtInfo kExtInfo[] = {
+#define GDFWR_X(id, kind, text) {#id, text, ExtKind::kind},
+    GDFWR_EXT_VARS(GDFWR_X)
+#undef GDFWR_X
+};
+static_assert(sizeof(kExtInfo) / sizeof(kExtInfo[0]) == size_t(kExtCount), "the table of hidden values does not match its enum");
+
+// The two scheduler values that cannot be equal: the real game runs display frames, the silent replay has none. They are listed apart so that they do not look like a cause.
+bool isContextVar(int id) { return id == E_DirDelta || id == E_DirFrames; }
+constexpr size_t kRunKeep = 12;   // runs of consecutive differing ticks kept per value
+}  // namespace
+
+char const* extName(int id) { return id >= 0 && id < int(kExtCount) ? kExtInfo[id].name : "?"; }
+char const* extText(int id) { return id >= 0 && id < int(kExtCount) ? kExtInfo[id].text : "?"; }
+ExtKind extKind(int id) { return id >= 0 && id < int(kExtCount) ? kExtInfo[id].kind : ExtKind::Value; }
+
+bool extDiffers(int id, float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) return false;
+    const double x = double(a), y = double(b);
+    switch (extKind(id)) {
+        case ExtKind::Angle: return std::fabs(std::remainder(x - y, 360.0)) > 1e-3;
+        case ExtKind::Flag:
+        case ExtKind::Count: return a != b;
+        case ExtKind::Time: return std::fabs(x - y) > 2e-4;
+        case ExtKind::Value: break;
+    }
+    const double d = std::fabs(x - y), m = std::max(std::fabs(x), std::fabs(y));
+    return d > std::max(1e-3, 1e-6 * m);
+}
+
+std::string extValueText(int id, float v) {
+    if (std::isnan(v)) return "n/a";
+    switch (extKind(id)) {
+        case ExtKind::Flag:
+        case ExtKind::Count: return sf("%.0f", double(v));
+        case ExtKind::Angle: return sf("%.3f", double(v));
+        case ExtKind::Time: return sf("%.5f", double(v));
+        case ExtKind::Value: break;
+    }
+    return sf("%.6g", double(v));
+}
+
+void RunList::add(int tick) {
+    if (!runs.empty() && tick <= runs.back().second) return;
+    if (!runs.empty() && tick == runs.back().second + 1) { runs.back().second = tick; return; }
+    if (runs.size() >= kRunKeep) { more = true; return; }
+    runs.push_back({tick, tick});
+}
+
+std::string RunList::text(size_t maxRuns) const {
+    std::string s;
+    const size_t n = std::min(maxRuns, runs.size());
+    for (size_t i = 0; i < n; i++) {
+        if (i) s += ", ";
+        s += runs[i].first == runs[i].second ? std::to_string(runs[i].first) : sf("%d-%d", runs[i].first, runs[i].second);
+    }
+    if (runs.size() > n || more) s += s.empty() ? "..." : ", ...";
+    return s;
+}
+
+VarCompare compareVariables(std::vector<Sample> const& sim, TickSeries const& real, int upTo) {
+    VarCompare c;
+    const int n = std::min(std::min(int(sim.size()), real.size()), upTo < 0 ? 0 : (upTo == (1 << 30) ? upTo : upTo + 1));
+    std::vector<VarDiff> vd(static_cast<size_t>(kExtCount));
+    for (int i = 0; i < int(kExtCount); i++) vd[size_t(i)].id = i;
+    std::vector<ChunkDiff> cd(static_cast<size_t>(kChunkMax));
+    for (int i = 0; i < kChunkMax; i++) cd[size_t(i)].chunk = i;
+    for (int t = 0; t < n; t++) {
+        if (!real.has(t)) continue;
+        Ext const* a = sim[size_t(t)].ext.get();
+        Ext const* b = real.s[size_t(t)].ext.get();
+        if (!a || !b) continue;
+        c.compared++;
+        if (c.firstTick < 0) c.firstTick = t;
+        c.lastTick = t;
+        for (int i = 0; i < int(kExtCount); i++) {
+            const float x = a->v[i], y = b->v[i];
+            if (std::isnan(x) || std::isnan(y)) continue;
+            VarDiff& d = vd[size_t(i)];
+            c.haveVars = true;
+            d.compared++;
+            if (!extDiffers(i, x, y)) continue;
+            if (d.first < 0) { d.first = t; d.sim = x; d.real = y; d.fromStart = d.compared == 1; }
+            d.count++;
+            d.runs.add(t);
+        }
+        const int nc = std::min(std::min(int(a->chunkCount), int(b->chunkCount)), kChunkMax);
+        for (int k = 0; k < nc; k++) {
+            ChunkDiff& d = cd[size_t(k)];
+            c.haveChunks = true;
+            d.compared++;
+            if (a->chunk[k] == b->chunk[k]) continue;
+            if (d.first < 0) { d.first = t; d.sim = a->chunk[k]; d.real = b->chunk[k]; d.fromStart = d.compared == 1; }
+            d.count++;
+            d.runs.add(t);
+        }
+    }
+    for (auto& d : vd) if (d.first >= 0) c.vars.push_back(std::move(d));
+    for (auto& d : cd) if (d.first >= 0) c.chunks.push_back(std::move(d));
+    // events first (earliest first), then the values that differ from the first compared tick on, then the two scheduler values that cannot be equal
+    std::stable_sort(c.vars.begin(), c.vars.end(), [](VarDiff const& p, VarDiff const& q) {
+        const int rp = isContextVar(p.id) ? 2 : (p.fromStart ? 1 : 0), rq = isContextVar(q.id) ? 2 : (q.fromStart ? 1 : 0);
+        if (rp != rq) return rp < rq;
+        if (rp == 0 && p.first != q.first) return p.first < q.first;
+        return p.id < q.id;
+    });
+    std::stable_sort(c.chunks.begin(), c.chunks.end(), [](ChunkDiff const& p, ChunkDiff const& q) {
+        if (p.fromStart != q.fromStart) return !p.fromStart;
+        if (!p.fromStart && p.first != q.first) return p.first < q.first;
+        return p.chunk < q.chunk;
+    });
+    return c;
+}
+
+std::string earliestVariableText(VarCompare const& c) {
+    for (auto const& d : c.vars) {
+        if (d.fromStart || isContextVar(d.id)) continue;
+        std::string s = sf("tick %d: %s (silent %s, real %s)", d.first, extName(d.id), extValueText(d.id, d.sim).c_str(), extValueText(d.id, d.real).c_str());
+        int same = 0;
+        for (auto const& e : c.vars) if (&e != &d && !e.fromStart && !isContextVar(e.id) && e.first == d.first) same++;
+        if (same > 0) s += sf(" and %d more at the same tick", same);
+        return s;
+    }
+    return {};
+}
+
+int earliestVariableTick(VarCompare const& c) {
+    for (auto const& d : c.vars)
+        if (!d.fromStart && !isContextVar(d.id)) return d.first;
+    return -1;
+}
+
+std::vector<std::string> variableLines(VarCompare const& c, std::vector<std::string> const& chunkNames, size_t maxVars, size_t maxChunks) {
+    std::vector<std::string> v;
+    if (!c.haveVars && !c.haveChunks) return v;
+    v.push_back(sf("HIDDEN STATE of the game (measured at every tick of both runs, never used by any decision): %d ticks (%d..%d) have it on both sides; %d named values (slope and rotation "
+                   "state, timers, flags, running actions, the layer's counters) and a hash of every %d bytes of the player object's memory. A value is listed when it differs; "
+                   "a value that is not listed was equal at every compared tick.",
+                   c.compared, c.firstTick, c.lastTick, int(kExtCount), kChunkBytes));
+    std::vector<VarDiff const*> events, offsets, context;
+    for (auto const& d : c.vars) (isContextVar(d.id) ? context : (d.fromStart ? offsets : events)).push_back(&d);
+    auto valueLine = [&](VarDiff const& d) {
+        return sf("    tick %d  %s (%s): silent %s, real %s; differs at %d of %d compared ticks (%s)", d.first, extName(d.id), extText(d.id), extValueText(d.id, d.sim).c_str(),
+                  extValueText(d.id, d.real).c_str(), d.count, d.compared, d.runs.text().c_str());
+    };
+    const bool allEqual = events.empty() && offsets.empty() && c.chunks.empty();
+    if (allEqual) {
+        v.push_back("  every named value and every memory chunk that was compared is EQUAL at all compared ticks.");
+    } else {
+        if (!events.empty()) {
+            v.push_back(sf("  EARLIEST DIFFERENCE of any named value: %s", earliestVariableText(c).c_str()));
+            v.push_back(sf("  %zu named value(s) become different at some tick (earliest first; the first tick is the first tick at which the two sides differ):", events.size()));
+            for (size_t i = 0; i < events.size() && i < maxVars; i++) v.push_back(valueLine(*events[i]));
+            if (events.size() > maxVars) v.push_back(sf("    ... and %zu more (they are all in the csv file with the hidden values)", events.size() - maxVars));
+        } else if (c.haveVars) {
+            v.push_back("  no named value becomes different at some tick (each one is either equal throughout or different from the first compared tick on).");
+        }
+        if (!offsets.empty()) {
+            v.push_back(sf("  %zu named value(s) already differ at the FIRST compared tick (a constant offset or a different history, not an event):", offsets.size()));
+            for (size_t i = 0; i < offsets.size() && i < maxVars; i++) v.push_back(valueLine(*offsets[i]));
+            if (offsets.size() > maxVars) v.push_back(sf("    ... and %zu more", offsets.size() - maxVars));
+        }
+    }
+    if (!context.empty()) {
+        std::string s = "  scheduler values that cannot be equal (the real game runs display frames, the silent replay has none):";
+        for (auto const* d : context) s += sf(" %s (first tick %d: silent %s, real %s);", extName(d->id), d->first, extValueText(d->id, d->sim).c_str(), extValueText(d->id, d->real).c_str());
+        v.push_back(s);
+    }
+    if (c.haveChunks && !c.chunks.empty()) {
+        size_t ev = 0;
+        for (auto const& d : c.chunks) if (!d.fromStart) ev++;
+        v.push_back(sf("  memory of the player object: %zu chunk(s) of %d bytes differ at some tick (%zu become different at a tick, %zu differ from the first tick on). A chunk can also differ "
+                       "because it holds a pointer: heap addresses are not the same in two runs.", c.chunks.size(), kChunkBytes, ev, c.chunks.size() - ev));
+        for (size_t i = 0; i < c.chunks.size() && i < maxChunks; i++) {
+            auto const& d = c.chunks[i];
+            std::string names = size_t(d.chunk) < chunkNames.size() && !chunkNames[size_t(d.chunk)].empty() ? " [" + chunkNames[size_t(d.chunk)] + "]" : std::string();
+            v.push_back(sf("    %s bytes %d-%d%s: hash silent 0x%04x, real 0x%04x; differs at %d of %d compared ticks (%s)", d.fromStart ? "from the first tick:" : sf("tick %d:", d.first).c_str(),
+                           d.chunk * kChunkBytes, d.chunk * kChunkBytes + kChunkBytes - 1, names.c_str(), unsigned(d.sim), unsigned(d.real), d.count, d.compared, d.runs.text().c_str()));
+        }
+        if (c.chunks.size() > maxChunks) v.push_back(sf("    ... and %zu more chunk(s)", c.chunks.size() - maxChunks));
+    }
+    return v;
+}
+
+std::string variablesCsvOf(std::vector<Sample> const& sim, TickSeries const& real, VarCompare const& c, size_t maxCols, size_t maxChunkCols) {
+    std::vector<int> vars, chunks;
+    for (auto const& d : c.vars) { if (vars.size() >= maxCols) break; vars.push_back(d.id); }
+    for (auto const& d : c.chunks) { if (chunks.size() >= maxChunkCols) break; chunks.push_back(d.chunk); }
+    if (vars.empty() && chunks.empty()) return {};
+    // the rows: from 60 ticks before the earliest tick at which something BECOMES different (or the first compared tick when everything differs from the start), at most 2400 of them
+    int lo = c.firstTick;
+    int earliest = -1;
+    for (auto const& d : c.vars) if (!d.fromStart && !isContextVar(d.id) && (earliest < 0 || d.first < earliest)) earliest = d.first;
+    for (auto const& d : c.chunks) if (!d.fromStart && (earliest < 0 || d.first < earliest)) earliest = d.first;
+    if (earliest >= 0) lo = std::max(c.firstTick, earliest - 60);
+    const int hi = std::min(c.lastTick, lo + 2399);
+    std::string s = "tick";
+    for (int id : vars) s += sf(",silent_%s,real_%s", extName(id), extName(id));
+    for (int k : chunks) s += sf(",silent_chunk%d,real_chunk%d", k, k);
+    s += "\n";
+    for (int t = lo; t <= hi && t >= 0; t++) {
+        Ext const* a = t < int(sim.size()) ? sim[size_t(t)].ext.get() : nullptr;
+        Ext const* b = real.has(t) ? real.s[size_t(t)].ext.get() : nullptr;
+        if (!a && !b) continue;
+        s += std::to_string(t);
+        for (int id : vars) {
+            s += ",";
+            if (a && !std::isnan(a->v[id])) s += sf("%.9g", double(a->v[id]));
+            s += ",";
+            if (b && !std::isnan(b->v[id])) s += sf("%.9g", double(b->v[id]));
+        }
+        for (int k : chunks) {
+            s += ",";
+            if (a && k < int(a->chunkCount)) s += sf("%04x", unsigned(a->chunk[k]));
+            s += ",";
+            if (b && k < int(b->chunkCount)) s += sf("%04x", unsigned(b->chunk[k]));
+        }
+        s += "\n";
+    }
+    return s;
+}
+
+int earliestVisibleDifference(TraceCompare const& cmp, DiagCompare const& d) {
+    int best = -1;
+    auto take = [&](int t) { if (t >= 0 && (best < 0 || t < best)) best = t; };
+    if (cmp.ok) take(cmp.firstOver);
+    if (d.filled) { take(d.rot.first); take(d.box.first); take(d.vehicle.first); }
+    return best;
+}
+
+// ---- v0.4.12: the display frames of the real playback ---------------------------------------------------------------------------------------------------------------------------
+std::vector<uint32_t> frameOfGroups(RealTrace const& tr) {
+    std::vector<uint32_t> out;
+    if (frameShapeOf(tr).empty()) return out;
+    bool start = true;
+    for (auto const& c : tr.calls) {
+        if (start) { out.push_back(c.frame); start = false; }
+        if (c.flags & TraceFlag::LastTick) start = true;
+    }
+    return out;
+}
+
+FrameTimeStats frameTimeStats(RealTrace const& tr) {
+    FrameTimeStats f;
+    f.frames = tr.frameDt.size();
+    if (f.frames == 0) return f;
+    std::vector<double> v;
+    v.reserve(f.frames);
+    for (float d : tr.frameDt) v.push_back(double(d));
+    f.minDt = f.maxDt = v[0];
+    for (double d : v) { f.sum += d; f.minDt = std::min(f.minDt, d); f.maxDt = std::max(f.maxDt, d); }
+    f.meanDt = f.sum / double(v.size());
+    std::vector<double> sorted = v;
+    std::sort(sorted.begin(), sorted.end());
+    f.medianDt = sorted.size() % 2 ? sorted[sorted.size() / 2] : 0.5 * (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]);
+    double var = 0;
+    for (double d : v) { var += (d - f.meanDt) * (d - f.meanDt); if (std::fabs(d - f.medianDt) > 5e-4) f.off++; }
+    f.stdDt = std::sqrt(var / double(v.size()));
+    return f;
+}
+
+std::string framesCsvOf(RealTrace const& tr) {
+    const size_t nf = tr.frameDt.size();
+    uint32_t maxFrame = 0;
+    for (auto const& c : tr.calls) maxFrame = std::max(maxFrame, c.frame);
+    const size_t rows = std::max(nf, tr.calls.empty() ? size_t(0) : size_t(maxFrame) + 1);
+    std::vector<int> steps(rows, 0), first(rows, -1), last(rows, -1);
+    for (auto const& c : tr.calls) {
+        const size_t f = c.frame;
+        if (f >= rows) continue;
+        steps[f]++;
+        if (first[f] < 0) first[f] = int(c.tick);
+        last[f] = int(c.tick);
+    }
+    // dt = the time of the display frame (what CCScheduler::update got); time_start = the sum of the dts before it; steps = processCommands calls that ran in it
+    std::string s = "frame,dt,time_start,steps,first_tick,last_tick\n";
+    s.reserve(rows * 44 + 60);
+    double t0 = 0;
+    for (size_t i = 0; i < rows; i++) {
+        if (i < nf) s += sf("%zu,%.9g,%.6f,%d,", i, double(tr.frameDt[i]), t0, steps[i]);
+        else s += sf("%zu,,,%d,", i, steps[i]);
+        s += first[i] >= 0 ? sf("%d,%d\n", first[i], last[i]) : std::string(",\n");
+        if (i < nf) t0 += double(tr.frameDt[i]);
+    }
+    return s;
+}
+
+std::vector<std::string> frameTimeLines(RealTrace const& tr) {
+    std::vector<std::string> v;
+    const FrameTimeStats f = frameTimeStats(tr);
+    if (f.frames == 0) return v;
+    v.push_back(sf("Display frames of the REAL playback: %zu frames, %.3f s in all; time of a frame: median %.4f ms (%.2f FPS), mean %.4f ms, min %.4f, max %.4f, standard deviation %.4f ms; "
+                   "%zu frame(s) are more than 0.5 ms away from the median. (The game moves its action manager by the time of the display frame before it takes the physics steps; "
+                   "the silent replay has no display frames.)",
+                   f.frames, f.sum, f.medianDt * 1e3, f.medianDt > 0 ? 1.0 / f.medianDt : 0.0, f.meanDt * 1e3, f.minDt * 1e3, f.maxDt * 1e3, f.stdDt * 1e3, f.off));
+    return v;
+}
+
+// ---- v0.4.12: the real playback against the real playback before it --------------------------------------------------------------------------------------------------------------
+std::vector<std::string> realVsRealLines(TickSeries const& earlier, TickSeries const& now, std::vector<float> const& dtA, std::vector<float> const& dtB,
+                                         std::vector<std::string> const& chunkNames) {
+    std::vector<std::string> v;
+    const int n = std::min(earlier.size(), now.size());
+    int compared = 0, firstAny = -1, first = -1, over = 0, lastBoth = -1;
+    Sample fa, fb;
+    for (int t = 0; t < n; t++) {
+        if (!earlier.has(t) || !now.has(t)) continue;
+        compared++;
+        lastBoth = t;
+        Sample const& a = earlier.s[size_t(t)];
+        Sample const& b = now.s[size_t(t)];
+        if (firstAny < 0 && sampleDiffers(a, b, 0.f)) firstAny = t;
+        if (sampleDiffers(a, b, kTraceEpsilon)) { over++; if (first < 0) { first = t; fa = a; fb = b; } }
+    }
+    if (compared == 0) return v;
+    v.push_back("REAL PLAYBACK against the REAL PLAYBACK BEFORE IT (the same macro on the same level, both recorded by this mod). This is the question whether the game is reproducible "
+                "against itself: if two real playbacks differ, no silent replay can be expected to equal both.");
+    v.push_back(sf("  %d ticks (0..%d) have data in both; the earlier playback ran to tick %d, this one to tick %d", compared, lastBoth, earlier.size() - 1, now.size() - 1));
+    if (first < 0)
+        v.push_back(firstAny < 0 ? "  positions and speeds (x, y, yVel of both players): BIT-IDENTICAL at every compared tick"
+                                 : sf("  positions and speeds: equal within %g at every compared tick (not bit-identical from tick %d on)", double(kTraceEpsilon), firstAny));
+    else
+        v.push_back(sf("  positions and speeds: FIRST DIFFERENCE at tick %d: earlier (%s), now (%s); %d of %d compared ticks differ by more than %g", first, sampleText(fa, 0, false).c_str(),
+                       sampleText(fb, 0, false).c_str(), over, compared, double(kTraceEpsilon)));
+    const DiagCompare d = compareDiagnostics(earlier.s, now);
+    if (d.filled) v.push_back("  " + diagCompareText(d) + "   (earlier = silent in that sentence, now = real)");
+    // the display frames of the two playbacks
+    if (!dtA.empty() && !dtB.empty()) {
+        const size_t m = std::min(dtA.size(), dtB.size());
+        double maxDiff = 0, sumA = 0, sumB = 0;
+        size_t off = 0;
+        for (size_t i = 0; i < m; i++) {
+            const double diff = std::fabs(double(dtA[i]) - double(dtB[i]));
+            maxDiff = std::max(maxDiff, diff);
+            if (diff > 5e-4) off++;
+            sumA += double(dtA[i]);
+            sumB += double(dtB[i]);
+        }
+        v.push_back(sf("  display frame times: %zu and %zu frames; over the first %zu: the biggest difference between frame i of the two is %.4f ms, %zu frame(s) differ by more than 0.5 ms, "
+                       "total time %.4f s and %.4f s", dtA.size(), dtB.size(), m, maxDiff * 1e3, off, sumA, sumB));
+    }
+    const VarCompare c = compareVariables(earlier.s, now);
+    if (c.haveVars || c.haveChunks) {
+        v.push_back("  (in the lines about the hidden values below, \"silent\" stands for the EARLIER real playback and \"real\" for THIS one)");
+        for (auto const& l : variableLines(c, chunkNames, 12, 10)) v.push_back("  " + l);
+    }
+    bool hiddenDiffers = !c.chunks.empty();
+    for (auto const& e : c.vars) if (!isContextVar(e.id)) hiddenDiffers = true;
+    const bool visibleDiffers = d.rot.first >= 0 || d.box.first >= 0 || d.vehicle.first >= 0;
+    if (first >= 0)
+        v.push_back("  => the game is NOT reproducible against itself on this macro: the two real playbacks differ. What the two had different (frame times, the values above) is what the silent "
+                    "replay must be given for it to be able to follow either.");
+    else if (firstAny >= 0)
+        v.push_back("  => the two real playbacks are equal within the limit but not bit-identical: the game is not exactly reproducible against itself.");
+    else if (visibleDiffers)
+        v.push_back("  => the two real playbacks agree on positions and speeds but differ in the rotation, the hit box or the vehicle (see above).");
+    else if (hiddenDiffers)
+        v.push_back("  => the two real playbacks agree on everything visible; the hidden values listed above differ between them (a memory chunk can differ because it holds a pointer).");
+    else
+        v.push_back("  => the two real playbacks are equal in everything that is compared: the game IS reproducible against itself here, so a silent replay can be expected to be able to equal it.");
+    return v;
+}
+
 std::string stepsPerFrameText(std::vector<std::pair<int, int>> const& v, size_t maxItems) {
     if (v.empty()) return "n/a";
     std::vector<std::pair<int, int>> byCount = v;
@@ -948,12 +1314,27 @@ TraceReport buildTraceReport(TraceInput const& in) {
             break;
     }
 
+    // v0.4.12: the earliest difference of a visible value and of a hidden value (the hidden ones are the cause or a witness of it when they come first)
+    const DiagCompare diagC = compareDiagnostics(S.samples, series);
+    R.visibleFirst = earliestVisibleDifference(C, diagC);
+    const VarCompare varC = compareVariables(S.samples, series);
+    std::string earliestLine;
+    {
+        const std::string early = earliestVariableText(varC);
+        if (R.visibleFirst >= 0 || !early.empty()) {
+            earliestLine = R.visibleFirst >= 0 ? sf("EARLIEST DIFFERENCE OF A VISIBLE VALUE (position, speed, rotation, hit box, vehicle): tick %d", R.visibleFirst)
+                                               : std::string("No visible value differs");
+            earliestLine += early.empty() ? std::string(".") : "; EARLIEST DIFFERENCE OF A HIDDEN VALUE (see the log): " + early + ".";
+        }
+    }
+
     // popup: short
     for (auto const& l : head) { R.popup.push_back(l); }
     for (auto const& l : wrapLines(verdict, 120)) R.popup.push_back(l);
     for (auto const& l : fixLines) R.popup.push_back(l);
+    if (!earliestLine.empty()) for (auto const& l : wrapLines(earliestLine, 120)) R.popup.push_back(l);
     R.popup.push_back(settingsShort);
-    R.popup.push_back("The full report is in the Geode log (lines starting with GDFWR-TRACE) and on the result screen; the numbers are in two .csv files next to your recordings.");
+    R.popup.push_back("The full report is in the Geode log (lines starting with GDFWR-TRACE) and on the result screen; the numbers are in .csv files next to your recordings.");
     // result screen + log: everything but the per-click block
     for (auto const& l : head) { R.result.push_back(l); R.log.push_back(l); }
     for (auto const& l : shiftLines) { R.result.push_back(l); R.log.push_back(l); }
@@ -973,6 +1354,12 @@ TraceReport buildTraceReport(TraceInput const& in) {
 
     // v0.4.11: values that are not compared (rotation of the sprite, hit box, vehicle): where the two sides differ in them (result screen + log; nothing when the game did not give them)
     for (auto const& l : diagnosticLines(S.samples, series, C.firstOver)) for (auto const& w : wrapLines(l, 120)) { R.result.push_back(w); R.log.push_back(w); }
+
+    // v0.4.12: the first value of ANY kind that becomes different (not the first one that can be seen): the hidden state of the game, the display frames of the real playback
+    if (!earliestLine.empty()) for (auto const& w : wrapLines(earliestLine, 120)) { R.result.push_back(w); R.log.push_back(w); }
+    for (auto const& l : variableLines(varC, in.chunkNames, 8, 4)) for (auto const& w : wrapLines(l, 120)) R.result.push_back(w);
+    for (auto const& l : variableLines(varC, in.chunkNames)) for (auto const& w : wrapLines(l, 120)) R.log.push_back(w);
+    for (auto const& l : frameTimeLines(*in.real)) for (auto const& w : wrapLines(l, 120)) { R.result.push_back(w); R.log.push_back(w); }
 
     // frame structure, both sides (result screen + log)
     std::vector<std::string> structure;
@@ -1025,6 +1412,8 @@ TraceReport buildTraceReport(TraceInput const& in) {
     }
     R.callsCsv = callsCsvOf(*in.real);
     R.compareCsv = compareCsvOf(S.samples, series, *in.real, in.eps);
+    R.variablesCsv = variablesCsvOf(S.samples, series, varC);
+    R.framesCsv = framesCsvOf(*in.real);
     return R;
 }
 
