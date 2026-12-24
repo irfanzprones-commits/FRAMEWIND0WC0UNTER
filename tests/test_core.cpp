@@ -2305,5 +2305,18 @@ TEST(trails_svg_is_one_picture_with_both_paths_the_marks_and_the_legend) {
     CHECK(svg.find("#ffe619") != std::string::npos);                             // the first position difference
     CHECK(svg.find("GREEN = real playback") != std::string::npos); CHECK(svg.find("tick 668") != std::string::npos);
     CHECK(svg.find("&&") == std::string::npos);
+    // well-formed: no '<' inside an attribute value (the first version cut the point lists at 512 characters and the file did not open)
+    bool inTag = false, inQuote = false, bad = false;
+    for (char c : svg) {
+        if (!inTag) { if (c == '<') inTag = true; continue; }
+        if (c == '"') inQuote = !inQuote;
+        else if (c == '<' && inQuote) bad = true;
+        else if (c == '>' && !inQuote) inTag = false;
+    }
+    CHECK(!bad); CHECK(!inTag);
+    CHECK(svg.find("points=\"") != std::string::npos);
+    size_t longest = 0, at = 0;
+    while ((at = svg.find("points=\"", at)) != std::string::npos) { size_t e = svg.find('"', at + 8); longest = std::max(longest, e - at); at = e; }
+    CHECK(longest > 3000);                                                       // a whole trail, not the first 512 characters
     CHECK(trailsSvg(TrailModel{}).empty());                                      // no trails, no picture
 }

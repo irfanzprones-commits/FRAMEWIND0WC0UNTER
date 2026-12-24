@@ -117,7 +117,7 @@ void overlayShow(PlayLayer* pl, gdfwr::TrailModel const& m) {
         const CCPoint cornerA(margin, viewTop - viewH), cornerB(2.f * margin + viewW, viewTop - viewH);
         // left: the whole run; right: the first difference enlarged
         const int anchor = m.firstDiff >= 0 ? m.firstDiff : (m.firstVisible >= 0 ? m.firstVisible : (m.firstHidden >= 0 ? m.firstHidden : m.lastTick));
-        const int zoomFrom = std::max(0, std::min(anchor, m.firstVisible >= 0 ? m.firstVisible : anchor) - 60), zoomTo = m.lastTick;
+        const int zoomFrom = std::max(0, anchor - 60), zoomTo = m.lastTick;
         drawView(d, m, gdfwr::trailFitAll(m, viewW, viewH, 6.f), 0, m.lastTick, cornerA, viewW, viewH, 0.6f);
         drawView(d, m, gdfwr::trailFitTicks(m, zoomFrom, zoomTo, viewW, viewH, 6.f), zoomFrom, zoomTo, cornerB, viewW, viewH, 0.6f);
         auto t1 = text("Real playback vs silent replay: ticks 0 to " + std::to_string(m.lastTick), 0.42f, ccColor3B{255, 255, 255}, viewW);

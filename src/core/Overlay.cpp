@@ -9,12 +9,15 @@ namespace gdfwr {
 namespace {
 std::string sf(char const* f, ...) __attribute__((format(printf, 1, 2)));
 std::string sf(char const* f, ...) {
-    char b[512];
-    va_list a;
+    va_list a, a2;
     va_start(a, f);
-    std::vsnprintf(b, sizeof b, f, a);
+    va_copy(a2, a);
+    const int n = std::vsnprintf(nullptr, 0, f, a);   // the length first: a polyline holds thousands of characters
     va_end(a);
-    return b;
+    std::string out(n > 0 ? size_t(n) : 0, '\0');
+    if (n > 0) std::vsnprintf(out.data(), out.size() + 1, f, a2);
+    va_end(a2);
+    return out;
 }
 
 float dist(TrailPoint const& a, TrailPoint const& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -167,7 +170,7 @@ std::string trailsSvg(TrailModel const& m) {
     std::string o = sf("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.0f\" height=\"%.0f\" viewBox=\"0 0 %.0f %.0f\" font-family=\"monospace\">\n<rect width=\"100%%\" height=\"100%%\" fill=\"#222\"/>\n",
                        double(W), double(H), double(W), double(H));
     const int anchor = m.firstDiff >= 0 ? m.firstDiff : (m.firstVisible >= 0 ? m.firstVisible : (m.firstHidden >= 0 ? m.firstHidden : m.lastTick));
-    const int zoomFrom = std::max(0, std::min(anchor, m.firstVisible >= 0 ? m.firstVisible : anchor) - 60);
+    const int zoomFrom = std::max(0, anchor - 60);
     svgView(o, m, trailFitAll(m, VW, VH, 12.f), 0, m.lastTick, 10, top, VW, VH, sf("Real playback vs silent replay: ticks 0 to %d", m.lastTick).c_str());
     svgView(o, m, trailFitTicks(m, zoomFrom, m.lastTick, VW, VH, 12.f), zoomFrom, m.lastTick, 20 + VW, top, VW, VH, sf("Enlarged: ticks %d to %d", zoomFrom, m.lastTick).c_str());
     float y = top + VH + 24.f;
