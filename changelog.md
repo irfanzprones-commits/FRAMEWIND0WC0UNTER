@@ -1,3 +1,11 @@
+# 0.4.15 - wave rule includes the mini size; every run of a window is kept; grid test of chosen clicks
+**Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game, also under ASan + UBSan; glue syntax check against stubs).
+- **Wave size (fix).** The recorded vertical speed does not include the mini size. *Measured* on "wave" (`_probe.txt`): the mini wave has yv 9.6 and moves 4.8 a tick. The wave rule compared recorded speeds only, so a pair of clicks with a size portal between them got the wrong partner offset. The rule now reads from the baseline how far the wave moves per unit of speed around each click, and applies a factor of two when there is one. *Inferred* (screenshot and death positions), not measured: on "wave" the release at tick 620 is normal and the press at 671 is mini, so its ratio should read about 0.414 instead of 0.828. *Expected*: the ring at 620 stays 1.
+- **This can change other windows.** A click next to a size portal gets other partner moves, and with "judge the leftover half tick until the next click" on, some of its passes are proven only up to the next click.
+- **Every run is kept.** `_runs.csv` (and "runs" in the JSON) lists each run of each window: the tick the click was moved to, the tick of its partner, pass or death, and the death tick.
+- **Grid test (new, off by default).** Settings "Grid test: ticks of the clicks" (up to 4, for example `581, 620, 671`) and "Grid test: ticks either way" (default 3). After the windows, every combination is run to the end of the level. The result screen lists the passing ones; `_grid.csv` has all of them. Cancel or Save point during the grid keeps the windows; the grid itself is not continued, it starts again.
+- **File format.** Analysis section format 6. Older results still load. A save point made with 0.4.14 is not continued: its windows are measured again.
+
 # 0.4.14 - Save point saved nothing: after it every ring showed "?"
 **Not run in Geometry Dash** (Geode-free suite and glue syntax check).
 - **Cause.** `ProgressPopup::onSavePoint` asked the job to stop and closed the window in the same call. The job writes the finished windows into the file in its next `pump()`, which never came, so the file was handed back without them.

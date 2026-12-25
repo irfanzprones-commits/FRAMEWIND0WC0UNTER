@@ -72,7 +72,30 @@ double wavePartnerRatio(const BaselineRecord& base, const std::vector<InputEvent
     constexpr double kEps = 1e-3;
     if (std::fabs(di) < kEps || std::fabs(dp) < kEps) return 1.0;   // a click that does not change the vertical speed has no height to give back
     if (di * dp > 0) return 1.0;                                    // the two turns do not undo each other: nothing to balance
-    const double r = std::fabs(di / dp);
+    // v0.4.15: the recorded vertical speed does not include the wave's SIZE (measured on "wave": a mini wave has yv 9.6 and moves 4.8 a tick, twice what a normal one moves
+    // at the same yv). So how far the wave really moves per unit of yv is read from the baseline's positions around each click, and only a clear factor of two is applied.
+    auto movePerSpeed = [&](size_t i) {
+        const InputEvent& e = in[i];
+        double best = 0;                                             // the larger of the two steps: a step cut short by a floor or ceiling only reads too small
+        for (int s = e.tick - 1; s <= e.tick; s++) {
+            if (s < 0 || size_t(s) + 1 >= base.samples.size()) continue;
+            const Sample& a = base.samples[size_t(s)];
+            const Sample& b = base.samples[size_t(s) + 1];
+            const bool sideways = (b.mode1 & 16) != 0;
+            const double move = e.player != 0 ? (sideways ? b.x2 - a.x2 : b.y2 - a.y2) : (sideways ? b.x1 - a.x1 : b.y1 - a.y1);
+            const double v = e.player != 0 ? b.vy2 : b.vy1;
+            if (std::fabs(v) > kEps) best = std::max(best, std::fabs(move / v));
+        }
+        return best;
+    };
+    const double ki = movePerSpeed(index), kp = movePerSpeed(partner);
+    double size = 1.0;
+    if (ki > kEps && kp > kEps) {
+        const double q = ki / kp;
+        if (q > 1.8 && q < 2.2) size = 2.0;
+        else if (q > 0.45 && q < 0.55) size = 0.5;
+    }
+    const double r = std::fabs(di / dp) * size;
     if (r < 0.2 || r > 5.0) return 1.0;                             // not the pair of turns of a wave
     if (std::fabs(r - 1.0) < 0.02) return 1.0;                      // equal turns: the plain linked move already keeps the height
     return r;
@@ -420,6 +443,14 @@ void InputSearch::feedRemoval(const TrialReport& rep) {
 void InputSearch::feed(const Query& q, const Outcome& o) {
     trials_++;
     pending_.reset();
+    RunRec run;
+    run.tau = q.tau;
+    if (moveWithPartner(q.tau)) run.partnerShift = shiftOf(q);
+    run.kind = q.repeat ? RunKind::Repeat : q.confirm ? RunKind::Confirm : RunKind::Search;
+    run.verdict = o.verdict;
+    run.proof = o.proof;
+    if (o.verdict == Verdict::Death) run.deathTick = o.deathTick;
+    runs_.push_back(run);
     if (q.repeat) {
         const Outcome& before = q.confirm ? confirm_[q.tau] : screen_[q.tau];
         if (!before.sameAs(o)) unstable_ = true;
@@ -580,6 +611,7 @@ WindowRecord InputSearch::record(const char* cutOffReason) const {
             w.screenHorizon = std::max(0, localHorizonTick_ - inputs_[partner_].tick);
         }
     for (const auto& [t, s] : samples_) w.samples.push_back(s);
+    w.runs = runs_;
     int lo = 0, hi = 0;
     for (const auto& [t, s] : samples_) { lo = std::min(lo, t); hi = std::max(hi, t); (void)s; }
     w.rangeLo = lo;

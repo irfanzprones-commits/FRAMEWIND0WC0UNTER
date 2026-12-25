@@ -452,7 +452,10 @@ std::vector<std::filesystem::path> writeResultFiles(const fw::ResultStore& r, co
     std::vector<std::filesystem::path> written;
     const std::string base = defaultFileName(levelName, when, true, "");   // "Level_2026-11-23_0457"
     struct Item { const char* suffix; std::string text; };
-    for (const Item& it : {Item{"_windows.json", fw::toJson(r)}, Item{"_windows.csv", fw::toCsv(r)}}) {
+    std::vector<Item> items{{"_windows.json", fw::toJson(r)}, {"_windows.csv", fw::toCsv(r)}};
+    if (std::any_of(r.records.begin(), r.records.end(), [](const fw::WindowRecord& w) { return !w.runs.empty(); })) items.push_back({"_runs.csv", fw::toRunsCsv(r)});
+    if (!r.grid.rows.empty()) items.push_back({"_grid.csv", fw::toGridCsv(r)});
+    for (const Item& it : items) {
         const auto path = dir / (base + it.suffix);
         const std::vector<uint8_t> bytes(it.text.begin(), it.text.end());
         std::string err;

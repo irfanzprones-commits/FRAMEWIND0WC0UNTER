@@ -42,6 +42,9 @@ FwSettings readFwSettings() {
     o.waveLocal = m->getSettingValue<bool>("fw-wave-local"); // wave: the half tick that no whole tick pays back is judged until the next click (analysis/Search.hpp)
     auto h = m->getSettingValue<std::string>("fw-horizon");
     o.search.horizon = h == "screen" ? gdfwr::fw::HorizonPolicy::Screen : h == "thorough" ? gdfwr::fw::HorizonPolicy::Thorough : gdfwr::fw::HorizonPolicy::ConfirmEdges;
+    // v0.4.15: the grid test (analysis/Engine.hpp): every combination of a few chosen clicks, after the windows
+    o.gridTicks = gdfwr::fw::parseTickList(m->getSettingValue<std::string>("fw-grid-ticks"), o.gridError);
+    o.gridRange = clampInt(m->getSettingValue<int64_t>("fw-grid-range"), 1, gdfwr::fw::kGridMaxRange);
     o.canaryEvery = clampInt(m->getSettingValue<int64_t>("fw-canary-every"), 0, 500);
     o.pruneDead = m->getSettingValue<bool>("fw-prune-dead");
     o.maxTrials = uint64_t(std::max<int64_t>(0, m->getSettingValue<int64_t>("fw-max-trials")));
@@ -217,7 +220,8 @@ float FwAnalysisJob::progress() const {
     switch (p.phase) {
         case gdfwr::fw::Phase::Baseline: return 0.05f * frac;
         case gdfwr::fw::Phase::Dead: return 0.05f + 0.10f * frac;
-        case gdfwr::fw::Phase::Search: return 0.15f + 0.85f * frac;
+        case gdfwr::fw::Phase::Search: return 0.15f + (m_opt.gridTicks.empty() ? 0.85f : 0.35f) * frac;   // v0.4.15: with a grid test the second half of the bar is the grid's
+        case gdfwr::fw::Phase::Grid: return 0.5f + 0.5f * frac;
         case gdfwr::fw::Phase::Finished: return 1.f;
     }
     return 0.f;
@@ -311,6 +315,11 @@ void FwAnalysisJob::finalize() {
             m_message = "Save point: " + std::to_string(measured) + " of " + std::to_string(total) + " clicks are measured; the rest is marked not measured. Press Analyze again to continue from here: " +
                         "the finished windows are kept while the macro, the level and the settings stay the same.";
         }
+    }
+    // v0.4.15: a save point pressed during the grid test keeps the result the same way (the windows are finished, so the engine calls the result complete)
+    if (m_savePoint && res.complete && res.grid.asked() && !res.grid.complete) {
+        m_stoppedEarly = true;
+        m_message = "Save point: every window is measured; the grid test was stopped: " + res.grid.note + ". Press Analyze again to run it (the windows are measured again first).";
     }
     buildFile();
 }
@@ -421,6 +430,10 @@ void FwAnalysisJob::buildFile() {
               gdfwr::kAnalysisSpec, res.header.trials, res.header.ticksSimulated, res.header.canaries, res.count(gdfwr::fw::Status::Exact), res.count(gdfwr::fw::Status::AtLeast),
               res.count(gdfwr::fw::Status::Dead), res.count(gdfwr::fw::Status::Unknown), res.count(gdfwr::fw::Status::Unstable), base.replays, base.endTick, base.endVia,
               gdfwr::describeOriginalCheck(base.original), res.header.setup, res.header.hashCoverage);
+    for (auto const& l : gdfwr::fw::gridSummaryLines(*m_file.fw)) {   // v0.4.15: first on the result screen, it was asked for
+        m_proof.push_back(l);
+        log::info("GDFWR-GRID {}", l);
+    }
     // what the baseline was proven against (for the result screen)
     char b[260];
     std::snprintf(b, sizeof b, "The unchanged macro was replayed %d times by the game and every tick was identical (%d ticks to the level end, %s).", base.replays, base.endTick,

@@ -1600,6 +1600,50 @@ static void testASavePointKeepsTheFinishedWindowsAfterOneMorePump() {
     std::filesystem::remove_all(dir);
 }
 
+// v0.4.15: the grid settings reach the engine, the grid runs after the windows through the real adapter, the result screen says what it found and the files hold the runs.
+// A save point pressed during the grid keeps the finished windows and is reported as a save point.
+static void testTheJobRunsTheGridTestFromItsSettings() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_grid_test");
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    const auto file = jobFile(1100);
+    const auto events = gdfwr::finalRunEvents(file.macro);
+    CHECK(!events.empty());
+    const auto inputs = gdfwr::inputsFromActions(gdfwr::makeActions(events));
+    geode::Mod::stubStrings()["fw-grid-ticks"] = std::to_string(inputs.at(0).tick);
+    geode::Mod::stubInts()["fw-grid-range"] = 2;
+    G::FwSettings st = G::readFwSettings();
+    CHECK(st.engine.gridTicks == std::vector<int>({inputs.at(0).tick}) && st.engine.gridRange == 2 && st.engine.gridError.empty());
+    st.minSliceMs = 0.0;
+    st.tracePlayback = false;
+    st.engine.baseline.requireRealPlayback = false;
+    for (const bool stop : {false, true}) {
+        FakeGame game;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        G::FwAnalysisJob job(&game, file, st);
+        for (int i = 0; i < 100000 && !job.pump(0.0); i++)
+            if (stop && !job.finished() && job.statusText().rfind("Grid test", 0) == 0) job.savePoint();
+        CHECK(job.finished() && !job.nothingMeasured());
+        CHECK_EQ(job.stoppedEarly(), stop);
+        const auto proof = job.proofLines();
+        const auto saved = job.takeFile();
+        CHECK(saved.fw && saved.fw->complete && saved.fw->grid.asked());
+        if (saved.fw) {
+            CHECK_EQ(saved.fw->grid.complete, !stop);
+            if (!stop) CHECK_EQ(saved.fw->grid.rows.size(), size_t(5));
+            for (auto const& w : saved.fw->records) CHECK(!w.runs.empty());
+        }
+        CHECK(!proof.empty() && proof.front().rfind("Grid test of the clicks at ticks", 0) == 0);
+        if (stop) CHECK(job.message().rfind("Save point:", 0) == 0);
+        S.sim.end();
+    }
+    geode::Mod::stubStrings()["fw-grid-ticks"] = "";
+    geode::Mod::stubInts().erase("fw-grid-range");
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
 // Both ways of the job fail against a real playback that finished the level, so the probe lays the macro in every set-up next to it, tick by tick. In this game only a rebuilt active-object list (from tick
 // 150 on the player is higher without one) follows the real playback; the probe finds that, saves it for the level, and the next analysis of the macro uses it.
 static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt() {
@@ -2012,6 +2056,7 @@ int main() {
     testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt();
     testTheRealRecorderTakesASecondWindowAroundOneTick();
     testASavePointKeepsTheFinishedWindowsAfterOneMorePump();
+    testTheJobRunsTheGridTestFromItsSettings();
     testTheAntiCheatCheckIsMarkedAsPassedAndNoHazardStaysHidden();
     testTheAntiCheatKnobIsReadFromTheSettingAndNamedInTheSetUp();
     testForeignButtonChangesAreDroppedWhileTheGameIsOurs();

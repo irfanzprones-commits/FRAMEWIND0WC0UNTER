@@ -227,7 +227,7 @@ TEST(a_file_of_format_1_is_read_as_the_strict_model_and_a_strict_run_resumes_fro
     CHECK(sameStore(r, back));                                           // every field the old format stored is the same, the new ones are "strict, no partner"
     CHECK_EQ(back.header.options.windowModel, int(WindowModel::Strict));
     for (const auto& w : back.records) CHECK(!w.linked && w.partnerTick == -1);
-    CHECK(serializeResult(back) == cur);                                 // writing it again gives the current format
+    CHECK(serializeResult(back) == serializeResult(beforeFormat6(r)));    // writing it again gives the current format
     for (size_t n = 0; n < old.size(); n += (n < 300 ? 1 : 11)) CHECK_MSG(!parseResult(old.data(), n, back, err), "length " + std::to_string(n));
     // a result that was measured by 0.4.0 is still a valid starting point for a strict run of the same macro ...
     toy::Game g; g.lvl.endX = 300; g.lvl.spikes = {{128, 2, 30}};
@@ -408,10 +408,10 @@ TEST(a_result_with_the_tap_rule_round_trips_and_is_canonical) {
     const auto r = tapResult();
     const auto bytes = serializeResult(r);
     CHECK_EQ(int(bytes[0]), int(kResultFormat));                         // the current format
-    CHECK_EQ(int(kResultFormat), 5);                                     // v0.4.8: the local half tick of the wave rule (v0.4.6: the wave rule and the partner offset of a sample)
+    CHECK_EQ(int(kResultFormat), 6);                                     // v0.4.15: every run, the grid test, the wave size; v0.4.8: the local half tick of the wave rule (v0.4.6: the wave rule and the partner offset of a sample)
     ResultStore back; std::string err;
     CHECK_MSG(parseResult(bytes.data(), bytes.size(), back, err), err);
-    CHECK(sameStore(r, back));
+    CHECK(sameStore(r, back) && newFieldsEqual(r, back));
     CHECK(back.tapSeqs == r.tapSeqs && back.header.options.tapRule);
     CHECK(back.isTap(0) && back.isTap(3) && !back.isTap(4) && !back.isTap(5));
     CHECK(serializeResult(back) == bytes);
@@ -442,9 +442,10 @@ TEST(a_file_of_format_2_has_no_tap_rule_and_is_read_unchanged) {
     CHECK(sameStore(r, back));
     CHECK(!back.header.options.tapRule && back.tapSeqs.empty());
     CHECK_EQ(back.header.options.windowModel, int(WindowModel::Linked));   // the window model is in format 2
-    CHECK(serializeResult(back) == cur);                                 // written again: the current format
+    CHECK(serializeResult(back) == serializeResult(beforeFormat6(r)));    // written again: the current format
     for (size_t n = 0; n < old.size(); n += (n < 300 ? 1 : 11)) CHECK_MSG(!parseResult(old.data(), n, back, err), "length " + std::to_string(n));
-    CHECK(serializeResult(r, 99) == cur && serializeResult(r, 0) == cur && serializeResult(r, 5) == cur);   // only 1 to 5 are layouts
+    CHECK(serializeResult(r, 99) == cur && serializeResult(r, 0) == cur && serializeResult(r, 7) == cur);   // only 1 to 6 are layouts
+    CHECK(serializeResult(r, 5)[0] == 5 && serializeResult(r, 5).size() < cur.size());                       // format 5 is an older layout now
     CHECK(serializeResult(r, 3)[0] == 3 && serializeResult(r, 3).size() < cur.size());                       // format 3 is an older layout now
     CHECK(serializeResult(r, 4)[0] == 4 && serializeResult(r, 4).size() < cur.size());                       // so is format 4 (no local half tick)
 }

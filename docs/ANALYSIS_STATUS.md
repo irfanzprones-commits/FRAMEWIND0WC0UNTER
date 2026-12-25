@@ -10,6 +10,12 @@ The environment this was built in had a C++ compiler only: no Geode SDK, no CMak
 
 ## 0. What 0.4.12, 0.4.11, 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.4, 0.4.3, 0.4.2 and 0.4.1 changed, and how far it is proven
 
+### 0.4.15: wave size in the wave rule; every run kept; grid test (not run in the game)
+- **Measured (owner's probe file of 2026-12-25, level "wave"):** a mini wave has vertical speed 9.6 and moves 4.8 a tick, twice a normal wave at the same value.
+- **Inferred, not measured:** that the release at tick 620 is normal and the press at 671 is mini on "wave".
+- **TESTED (toy game, fake game):** size ratio, run list, grid against an exhaustive toy search, format 6, exports, settings read by the job.
+- **NOT verified:** anything in the game: the corrected ratio there, the time a grid takes, the result screen.
+
 ### 0.4.13: real frames between slices turned the cube; display frames never moved the game clock (not run in the game)
 - **Proven by the owner's files of 2026-12-25:** icon rotation 4 degrees per tick except 52.5 at tick 509 (first try), 0 throughout (display-frame retry), 244 and equal to the real playback at all 1716 ticks (the probe, no slice limit). Real playback 239.918 = 15 recorded frames of 0.0166609958 s at 960 degrees per second.
 - **TESTED (fake game):** holding only the level's actions, and a portal that depends on the icon's angle with real frames between slices; the test fails with either change removed.

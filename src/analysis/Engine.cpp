@@ -10,6 +10,7 @@ const char* phaseName(Phase p) {
         case Phase::Baseline: return "baseline";
         case Phase::Dead: return "dead clicks";
         case Phase::Search: return "windows";
+        case Phase::Grid: return "grid test";
         case Phase::Finished: return "finished";
     }
     return "?";
@@ -28,6 +29,7 @@ OptionsSnapshot snapshotOf(const EngineOptions& o) {
     s.tapRule = o.tapRule;
     s.waveRule = o.waveRule && o.search.model == WindowModel::Linked;   // the rule moves a LINKED partner: with the strict model there is nothing to move
     s.waveLocal = s.waveRule && o.waveLocal;                            // the half tick is only left over by the wave rule
+    s.waveSize = s.waveRule;
     s.baselineReplays = std::max(2, o.baseline.replays);
     s.canaryEvery = o.canaryEvery;
     s.pruneDead = o.pruneDead;
@@ -89,12 +91,13 @@ bool Engine::plan() {
         }
         if (cancelled_) { stopRun("CANCELLED", "The analysis was cancelled. Windows that were finished are kept."); return false; }
         if (opt_.maxTrials && trials_ >= opt_.maxTrials) { stopRun("TRIAL_BUDGET", "The trial budget (" + std::to_string(opt_.maxTrials) + " trials) ran out. Windows that were finished are kept."); return false; }
-        if ((phase_ == Phase::Dead || phase_ == Phase::Search) && planCanary()) return true;
+        if ((phase_ == Phase::Dead || phase_ == Phase::Search || phase_ == Phase::Grid) && planCanary()) return true;
         bool got = false;
         switch (phase_) {
             case Phase::Baseline: got = planBaseline(); break;
             case Phase::Dead: got = planDead(); break;
             case Phase::Search: got = planSearch(); break;
+            case Phase::Grid: got = planGrid(); break;
             default: return false;
         }
         if (got) return true;
@@ -233,6 +236,7 @@ bool Engine::planSearch() {
                     trialsSinceCanary_ = opt_.canaryEvery;
                     if (planCanary()) return true;
                 }
+                if (gridRequested()) { startGridPhase(); return false; }
                 finishRun();
                 return false;
             }
@@ -253,6 +257,92 @@ bool Engine::planSearch() {
         pending_.has = true;
         return true;
     }
+}
+
+// ---- the grid test (v0.4.15) -----------------------------------------------------------------------------------------------------------------
+void Engine::startGridPhase() {
+    phase_ = Phase::Grid;
+    invalidRun_ = 0;
+    GridResult& g = store_.grid;
+    g = {};
+    g.range = std::clamp(opt_.gridRange, 1, kGridMaxRange);
+    if (!opt_.gridError.empty()) { g.note = opt_.gridError; return; }
+    std::set<uint32_t> chosen;
+    for (int tick : opt_.gridTicks) {
+        bool found = false;
+        for (size_t i = 0; i < inputs_.size(); i++)
+            if (inputs_[i].tick == tick && !opt_.skipSeqs.count(inputs_[i].seq)) { chosen.insert(uint32_t(i)); found = true; }
+        if (!found) { g.note = "the macro has no click at tick " + std::to_string(tick); return; }
+    }
+    if (chosen.size() > size_t(kGridMaxInputs)) { g.note = "at most " + std::to_string(kGridMaxInputs) + " clicks can be tested together, " + std::to_string(chosen.size()) + " were given"; return; }
+    g.inputs.assign(chosen.begin(), chosen.end());
+    gridVerified_ = 0;
+}
+
+bool Engine::planGrid() {
+    GridResult& g = store_.grid;
+    while (g.note.empty() && g.rows.size() < g.planned()) {
+        const std::vector<int> off = gridOffsets(g.rows.size(), g.inputs.size(), g.range);
+        std::vector<InputEvent> list = inputs_;
+        int first = INT_MAX, last = 0;
+        bool fits = true;
+        for (size_t k = 0; k < g.inputs.size(); k++) {
+            if (!off[k]) continue;
+            InputEvent& e = list[g.inputs[k]];
+            first = std::min({first, e.tick, e.tick + off[k]});
+            e.tick += off[k];
+            last = std::max({last, e.tick, e.tick - off[k]});
+            if (e.tick < 0 || e.tick > baseline_->endTick) fits = false;
+        }
+        // the clicks of one player keep their order (a press and its release on one tick only where the macro already has that)
+        int prev[2] = {-1, -1};
+        for (size_t i = 0; fits && i < list.size(); i++) {
+            const int p = list[i].player;
+            if (prev[p] >= 0 && list[i].tick - list[size_t(prev[p])].tick < std::min(1, inputs_[i].tick - inputs_[size_t(prev[p])].tick)) fits = false;
+            prev[p] = int(i);
+        }
+        if (!fits) {
+            GridRun skipped;
+            skipped.skipped = true;
+            g.rows.push_back(skipped);
+            continue;
+        }
+        std::stable_sort(list.begin(), list.end(), [](const InputEvent& a, const InputEvent& b) { return a.tick < b.tick; });
+        pending_.inputs = std::move(list);
+        gridLastChanged_ = last;
+        TrialRequest rq;
+        rq.id = nextId();
+        rq.inputs = &pending_.inputs;
+        rq.toCompletion = true;
+        rq.hardLimitTick = opt_.search.hardLimitTick;
+        if (first != INT_MAX && !baseline_->route.empty() && inputs_ == baseline_->inputs) {
+            rq.prefixSafeUntilTick = std::min(first, baseline_->endTick);
+            rq.prefixRoute = rq.prefixSafeUntilTick > 0 ? &baseline_->route : nullptr;
+        }
+        rq.tag = "grid test, combination " + std::to_string(g.rows.size() + 1);
+        pending_.rq = rq;
+        pending_.role = Role::Grid;
+        pending_.has = true;
+        return true;
+    }
+    // the last rows are only trusted after one more canary
+    if (opt_.canaryEvery > 0 && trialsSinceCanary_ > 0 && !finalGridCanaryDone_) {
+        finalGridCanaryDone_ = true;
+        trialsSinceCanary_ = opt_.canaryEvery;
+        if (planCanary()) return true;
+    }
+    g.complete = g.note.empty();
+    finishRun();
+    return false;
+}
+
+// The windows are finished and checked: whatever stops the grid does not take them with it.
+void Engine::stopGrid(const std::string& why) {
+    GridResult& g = store_.grid;
+    g.note = why + " (" + std::to_string(g.rows.size()) + " of " + std::to_string(g.planned()) + " combinations done)";
+    g.complete = false;
+    pending_.has = false;
+    finishRun();
 }
 
 bool Engine::planCanary() {
@@ -320,12 +410,18 @@ void Engine::dispatch(TrialReport rep) {
                 }
                 unverified_.clear();
                 if (search_) { pushRecord(search_->record("the analysis stopped while this window was being measured")); search_.reset(); }
+                if (phase_ == Phase::Grid) {
+                    store_.grid.rows.resize(gridVerified_);   // the rows since the last good check cannot be trusted
+                    stopGrid("the game stopped replaying the macro identically during the grid test; the combinations since the last check were thrown away");
+                    return;
+                }
                 stopRun("DESYNC_DURING_ANALYSIS", "The unchanged macro no longer replays identically (" + describeMismatch(*m) + "). Something from the trials leaked into the game; windows measured since the last check are marked unstable.");
                 return;
             }
             canaries_++;
             trialsSinceCanary_ = 0;
             unverified_.clear();
+            gridVerified_ = store_.grid.rows.size();
             return;
         }
         case Role::DeadProbe: {
@@ -341,6 +437,19 @@ void Engine::dispatch(TrialReport rep) {
             }
             probe_.reset();
             deadIdx_++;
+            return;
+        }
+        case Role::Grid: {
+            JudgeContext cx;
+            cx.base = &*baseline_;
+            cx.lastChangedTick = gridLastChanged_;
+            const Outcome o = judge(cx, rep);
+            GridRun row;
+            row.verdict = o.verdict;
+            if (o.verdict == Verdict::Death) row.deathTick = o.deathTick;
+            store_.grid.rows.push_back(row);
+            invalidRun_ = o.verdict == Verdict::Invalid ? invalidRun_ + 1 : 0;
+            if (invalidRun_ >= 20) stopGrid("twenty runs in a row could not be judged");
             return;
         }
         case Role::Search: {
@@ -364,6 +473,11 @@ void Engine::dispatch(TrialReport rep) {
 }
 
 void Engine::stopRun(const std::string& code, const std::string& message) {
+    if (phase_ == Phase::Grid) {
+        stopGrid(code == "CANCELLED" ? std::string("the grid test was cancelled") : "the trial budget ran out during the grid test");
+        return;
+    }
+    if (gridRequested() && !store_.grid.asked()) store_.grid.note = "the analysis stopped before the grid test";
     if (search_) {
         pushRecord(search_->record(code == "CANCELLED" ? "the analysis was cancelled while this window was being measured" : "the analysis stopped while this window was being measured"));
         search_.reset();
@@ -412,12 +526,65 @@ Progress Engine::progress() const {
             p.text = "Measuring windows: " + std::to_string(searchPos_) + " of " + std::to_string(todo_.size());
             if (search_) p.text += " (input " + std::to_string(search_->index() + 1) + ", " + std::to_string(search_->trials()) + " trials)";
             break;
+        case Phase::Grid:
+            p.done = store_.grid.rows.size();
+            p.total = size_t(store_.grid.planned());
+            p.text = "Grid test: " + std::to_string(p.done) + " of " + std::to_string(p.total) + " combinations";
+            break;
         case Phase::Finished:
             p.done = p.total = todo_.size();
             p.text = store_.complete ? "Finished" : "Stopped";
             break;
     }
     return p;
+}
+
+std::vector<int> parseTickList(const std::string& text, std::string& error) {
+    std::vector<int> out;
+    long long cur = -1;
+    for (size_t i = 0; i <= text.size(); i++) {
+        const char c = i < text.size() ? text[i] : ' ';
+        if (c >= '0' && c <= '9') {
+            cur = (cur < 0 ? 0 : cur * 10) + (c - '0');
+            if (cur > 100000000) { error = "the list of grid ticks holds a number that is too large"; return {}; }
+        } else if (c == ',' || c == ';' || c == ' ' || c == '\t') {
+            if (cur >= 0) out.push_back(int(cur));
+            cur = -1;
+        } else {
+            error = "the list of grid ticks can only hold tick numbers, commas and spaces";
+            return {};
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> gridSummaryLines(const ResultStore& r, size_t maxPasses) {
+    const GridResult& g = r.grid;
+    if (!g.asked()) return {};
+    if (g.inputs.empty()) return {"Grid test not run: " + g.note + "."};
+    std::string ticks;
+    for (uint32_t i : g.inputs) ticks += (ticks.empty() ? "" : ", ") + std::to_string(r.inputs[i].tick);
+    size_t passed = 0, failed = 0, skipped = 0, unknown = 0;
+    std::vector<std::string> passes;
+    for (size_t k = 0; k < g.rows.size(); k++) {
+        const GridRun& row = g.rows[k];
+        if (row.skipped) { skipped++; continue; }
+        if (row.verdict == Verdict::Invalid) { unknown++; continue; }
+        if (row.verdict != Verdict::Pass) { failed++; continue; }
+        passed++;
+        if (passes.size() >= maxPasses) continue;
+        const std::vector<int> off = gridOffsets(k, g.inputs.size(), g.range);
+        std::string line = "passes: ";
+        for (size_t j = 0; j < g.inputs.size(); j++) line += (j ? " / " : "") + std::to_string(r.inputs[g.inputs[j]].tick + off[j]);
+        passes.push_back(line);
+    }
+    std::vector<std::string> out;
+    out.push_back("Grid test of the clicks at ticks " + ticks + " (each up to " + std::to_string(g.range) + " ticks either way): " + std::to_string(passed) + " combinations pass, " +
+                  std::to_string(failed) + " fail, " + std::to_string(skipped) + " were not run (clicks would cross)" + (unknown ? ", " + std::to_string(unknown) + " could not be judged" : std::string()) + ".");
+    if (!g.complete) out.push_back("The grid test is NOT complete: " + g.note + ".");
+    out.insert(out.end(), passes.begin(), passes.end());
+    if (passed > passes.size()) out.push_back("(" + std::to_string(passed - passes.size()) + " more are in the _grid.csv file)");
+    return out;
 }
 
 }  // namespace gdfwr::fw

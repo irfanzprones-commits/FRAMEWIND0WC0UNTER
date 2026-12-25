@@ -16,7 +16,8 @@ namespace gdfwr::fw {
 // Format 4 (v0.4.6) adds the wave rule (header options) and, per sample, how far the partner click moved. Formats 1 to 3 are still read: they were measured without the
 // wave rule, so the partner always moved by the same offset as the click (which is what the missing field means).
 // Format 5 (v0.4.8) adds the local half tick of the wave rule (header options; Search.hpp). Formats 1 to 4 are still read: they were measured without it.
-inline constexpr uint16_t kResultFormat = 5;
+// Format 6 (v0.4.15) adds the wave size (header options), every run of every window, and the grid test. Formats 1 to 5 are still read: they have none of the three.
+inline constexpr uint16_t kResultFormat = 6;
 
 // Writes the current format. `format` = 1, 2, 3 or 4 writes the older layouts (used by the tests to make an old file; a layout that lacks a field can only hold a result
 // that does not use it: format 1 only a strict result, formats 1 and 2 only a result made without the tap rule, formats 1 to 3 only a result made without the wave rule, formats 1 to 4 only a result made without its local half tick).
@@ -27,5 +28,7 @@ bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string
 // All numbers are written without any locale dependence. Milliseconds assume a time warp of 1 (ticksToMs).
 std::string toJson(const ResultStore& r);
 std::string toCsv(const ResultStore& r);
+std::string toRunsCsv(const ResultStore& r);   // every run of every window
+std::string toGridCsv(const ResultStore& r);   // every combination of the grid test
 
 }  // namespace gdfwr::fw

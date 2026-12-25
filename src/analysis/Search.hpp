@@ -40,6 +40,9 @@
 // an offset passes when ANY of them passes, so the window can only grow. A pass is still a real run to the end of the level: the rule only chooses which runs to make.
 // Turns of equal size (every click between two slopes) have ratio 1 and are measured exactly as before.
 //
+// v0.4.15: THE SIZE OF THE WAVE. The recorded vertical speed does not include the mini size (measured: a mini wave has the same speed value as a normal one and moves twice as
+// far per tick). So the ratio also uses how far the wave really moved per unit of speed around each click, read from the baseline's positions; only a factor of two is applied.
+//
 // THE LEFTOVER HALF TICK (v0.4.8; SearchOptions::waveLocal, EngineOptions::waveLocal; with the wave rule). The ratio of a flat turn to a slope turn is one half, so for an ODD
 // offset no whole number of ticks keeps the height: both roundings leave the wave exactly one slope too high or too low, and no later click made of whole ticks can pay that
 // back either (every later turn is two slopes, so the error stays an odd number of slopes). Until 0.4.7 such a run still had to reach the end of the level, so the click read
@@ -220,6 +223,7 @@ private:
     IntervalSet pass_;                            // offsets that pass (after confirmation)
     std::map<int, Outcome> screen_, confirm_;
     std::map<int, SampleRec> samples_;
+    std::vector<RunRec> runs_;                    // v0.4.15: every run, in order
     std::map<int, std::string> killers_;          // offset -> what killed the player there (only when the simulator says; it ends up in the note of the window)
     std::set<int> confirmed_;
     std::set<int> demoted_;                       // passed screening, failed the run to the end

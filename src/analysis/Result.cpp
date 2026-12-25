@@ -65,4 +65,27 @@ int ResultStore::count(Status s) const {
     return n;
 }
 
+const char* runKindName(RunKind k) {
+    switch (k) {
+        case RunKind::Search: return "search";
+        case RunKind::Confirm: return "confirm";
+        case RunKind::Repeat: return "repeat";
+    }
+    return "?";
+}
+
+uint64_t GridResult::planned() const {
+    if (inputs.empty()) return 0;
+    uint64_t n = 1;
+    for (size_t i = 0; i < inputs.size(); i++) n *= uint64_t(2 * range + 1);
+    return n;
+}
+
+std::vector<int> gridOffsets(uint64_t row, size_t clicks, int range) {
+    std::vector<int> off(clicks, 0);
+    const uint64_t side = uint64_t(2 * range + 1);
+    for (size_t i = clicks; i-- > 0;) { off[i] = int(row % side) - range; row /= side; }
+    return off;
+}
+
 }  // namespace gdfwr::fw

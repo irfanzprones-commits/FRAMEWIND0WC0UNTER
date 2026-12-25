@@ -527,8 +527,9 @@ TEST(the_window_files_are_written_next_to_the_recording_and_a_failure_changes_no
     std::string err;
     const auto files = writeResultFiles(m.res, "Test Level", when, root / "gdfwr", err);
     CHECK(err.empty());
-    CHECK_EQ(files.size(), size_t(2));
-    if (files.size() == 2) {
+    CHECK_EQ(files.size(), size_t(3));                                   // v0.4.15: the run list is the third file
+    if (files.size() == 3) {
+        CHECK_EQ(files[2].filename().string(), std::string("Test Level_2026-12-08_0905_runs.csv"));
         CHECK_EQ(files[0].filename().string(), std::string("Test Level_2026-12-08_0905_windows.json"));
         CHECK_EQ(files[1].filename().string(), std::string("Test Level_2026-12-08_0905_windows.csv"));
         std::vector<uint8_t> a, b;
@@ -538,7 +539,7 @@ TEST(the_window_files_are_written_next_to_the_recording_and_a_failure_changes_no
     }
     // writing again (the same minute) replaces the files and keeps no backup
     err.clear();
-    CHECK_EQ(writeResultFiles(m.res, "Test Level", when, root / "gdfwr", err).size(), size_t(2));
+    CHECK_EQ(writeResultFiles(m.res, "Test Level", when, root / "gdfwr", err).size(), size_t(3));
     CHECK(err.empty() && !fs::exists(root / "gdfwr" / "Test Level_2026-12-08_0905_windows.json.bak"));
     // a folder that cannot be made: nothing is written, the reason is given, nothing throws
     { std::ofstream blocker(root / "blocker"); blocker << "x"; }

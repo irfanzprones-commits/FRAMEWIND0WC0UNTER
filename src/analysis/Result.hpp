@@ -37,6 +37,42 @@ struct SampleRec {                // one tested offset
     int partnerShift() const { return partnerTau == kPartnerAsTau ? int(tau) : int(partnerTau); }
 };
 
+// v0.4.15: EVERY run that was made for a window, in the order it was made. A sample keeps only the run that decided its offset; with the wave rule one offset can be tried with
+// several partner moves, and what the others did is here.
+enum class RunKind : uint8_t { Search = 0, Confirm = 1, Repeat = 2 };
+const char* runKindName(RunKind k);
+inline constexpr int32_t kPartnerStayed = INT32_MIN;   // RunRec::partnerShift when no partner moved in that run
+struct RunRec {
+    int32_t tau = 0;                       // how far the click moved
+    int32_t partnerShift = kPartnerStayed; // how far the partner click moved
+    RunKind kind = RunKind::Search;
+    Verdict verdict = Verdict::Invalid;
+    PassProof proof = PassProof::None;
+    int32_t deathTick = -1;                // Death
+    bool operator==(const RunRec&) const = default;
+};
+
+// v0.4.15, THE GRID TEST: a few chosen clicks, each moved by -range .. +range ticks independently of one another, every other click where it was recorded; every combination
+// is one run of the game to the end of the level. Row k is the k-th combination (gridOffsets(); the LAST chosen click changes fastest).
+inline constexpr int kGridMaxInputs = 4, kGridMaxRange = 6;
+struct GridRun {
+    bool skipped = false;                  // not run: the moved clicks would cross a neighbouring click (or leave the level)
+    Verdict verdict = Verdict::Invalid;
+    int32_t deathTick = -1;
+    bool operator==(const GridRun&) const = default;
+};
+struct GridResult {
+    std::vector<uint32_t> inputs;          // the chosen clicks (indices into ResultStore::inputs), ascending
+    int32_t range = 0;
+    bool complete = false;                 // every combination was run or skipped
+    std::string note;                      // why it was not run, or why it stopped
+    std::vector<GridRun> rows;
+    uint64_t planned() const;              // (2 range + 1) ^ clicks; 0 without clicks
+    bool asked() const { return !inputs.empty() || !note.empty(); }
+    bool operator==(const GridResult&) const = default;
+};
+std::vector<int> gridOffsets(uint64_t row, size_t clicks, int range);
+
 // A death MORE than this many ticks after the last moved input acts (half a second; one cube jump lasts about 90 ticks) is taken to have come from a LATER part of
 // the level, not from the click: the run had left the click far behind. This is a hint for the reader (the result screen does not call such a window "frame
 // perfect"); it is not part of the measurement, and the exports give the death tick itself.
@@ -75,6 +111,7 @@ struct WindowRecord {
     int32_t partnerTick = -1;     // the recorded tick of that partner (-1 = none)
     std::string note;             // short reason for Unknown / Unstable / Dead
     std::vector<SampleRec> samples;
+    std::vector<RunRec> runs;     // v0.4.15: every run made for this window (empty in results of earlier versions)
 
     std::optional<Interval> primaryEffective() const { return effective.pieceContaining(0); }
     std::optional<Interval> primaryRaw() const { return raw.pieceContaining(0); }
@@ -98,6 +135,7 @@ struct OptionsSnapshot {          // every setting that can change a result
     bool tapRule = false;         // the tap rule was asked for (see Search.hpp): in a tap mode only the press is measured, and it moves alone. Files of format 1 and 2 were made without it.
     bool waveRule = false;        // the wave rule was asked for (see Search.hpp): in the wave the partner click moves by what keeps the height. Files of format 1 to 3 were made without it.
     bool waveLocal = false;       // the leftover half tick of the wave rule was judged until the next click (v0.4.8, Search.hpp). Files of format 1 to 4 were made without it.
+    bool waveSize = false;        // the wave rule includes the wave's size (mini) in the ratio of two turns (v0.4.15). Files of format 1 to 5 were made without it.
     int baselineReplays = 2, canaryEvery = 40;
     bool pruneDead = true, requireRealPlayback = false;
     uint64_t maxTrials = 0;
@@ -134,6 +172,7 @@ struct ResultStore {
     // the press moving alone; a release among them was NOT measured (it has no record): in a tap mode the release is not part of what a click needs.
     std::vector<uint32_t> tapSeqs;
     bool isTap(uint32_t seq) const { return std::binary_search(tapSeqs.begin(), tapSeqs.end(), seq); }
+    GridResult grid;                      // v0.4.15: the grid test (empty when none was asked for)
     bool complete = false;                // every requested input was analysed to the end of its search
     bool stale = false;                   // set on load when the macro or level it belongs to has changed
     std::string abortCode, abortMessage;  // why the run stopped early (empty = it did not)

@@ -41,10 +41,19 @@ struct EngineOptions {
     // construction. With this on, `search.repeats` is set to 0 when the level has no random trigger (the result's options say repeats = 0, so nobody reads it as checked).
     // Off (the library default, and what every older result means) = `search.repeats` is used as given.
     bool repeatsOnlyWithRandom = false;
+    // v0.4.15, the grid test (Result.hpp): after the windows, every combination of the clicks at these recorded ticks, each moved by up to `gridRange`. Empty = no grid.
+    // It is not part of OptionsSnapshot: it changes no window.
+    std::vector<int> gridTicks;
+    int gridRange = 3;
+    std::string gridError;           // the list of ticks could not be read: the grid is not run and the result says why
 };
+// "581, 620, 671" -> {581, 620, 671}. Anything that is not a number, a comma, a semicolon or a space sets `error` and returns nothing.
+std::vector<int> parseTickList(const std::string& text, std::string& error);
+// The grid test in words, for the result screen and the log: counts, then up to `maxPasses` passing combinations. Empty when no grid was asked for.
+std::vector<std::string> gridSummaryLines(const ResultStore& r, size_t maxPasses = 30);
 OptionsSnapshot snapshotOf(const EngineOptions& o);
 
-enum class Phase : uint8_t { Baseline, Dead, Search, Finished };
+enum class Phase : uint8_t { Baseline, Dead, Search, Grid, Finished };
 const char* phaseName(Phase p);
 
 struct Progress {
@@ -77,7 +86,7 @@ public:
     uint64_t trials() const { return trials_; }
 
 private:
-    enum class Role : uint8_t { Baseline, Canary, DeadProbe, Search };
+    enum class Role : uint8_t { Baseline, Canary, DeadProbe, Search, Grid };
     struct Pending {
         bool has = false;
         Role role = Role::Baseline;
@@ -89,7 +98,11 @@ private:
     bool planBaseline();
     bool planDead();
     bool planSearch();
+    bool planGrid();
     bool planCanary();
+    bool gridRequested() const { return !opt_.gridTicks.empty() || !opt_.gridError.empty(); }
+    void startGridPhase();
+    void stopGrid(const std::string& why);
     void dispatch(TrialReport rep);
     void startSearchPhase();
     void prepareSearch();
@@ -127,6 +140,9 @@ private:
     std::set<size_t> resumedInputs_;
     std::optional<ResultStore> resume_;
 
+    size_t gridVerified_ = 0;                   // grid rows made before the last good canary
+    int gridLastChanged_ = 0;
+    bool finalGridCanaryDone_ = false;
     int trialsSinceCanary_ = 0, canaries_ = 0, invalidRun_ = 0;
     std::vector<size_t> unverified_;            // indices into store_.records measured since the last good canary
     bool cancelled_ = false, started_ = false, finalCanaryDone_ = false;

@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.14-alpha.1",
+	"version": "v0.4.15-alpha.1",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -206,6 +206,20 @@
 			"name": "Wave: judge the leftover half tick until the next click",
 			"description": "On (default; needs 'Wave: keep the height when a click moves'): moving the first press of a wave by an ODD number of ticks cannot keep the height exactly, because the partner would have to move by half a tick. Whole ticks leave the wave one slope too high or too low for the rest of the level, so until 0.4.7 the click read as narrow as the TIGHTEST place far later in the level (1 in the full level, 3 in the same level cut after the click). With this on, such an offset is judged until the NEXT click of the same player has acted: the click, the stretch to its partner and the stretch to the next click must be survived; what comes after is that next click's own window. Such an offset is listed in the note of the window and its sample says 'local'. Off: every pass is a run to the end of the level (0.4.6 and 0.4.7). A result made with the other setting is never reused.",
 			"default": true
+		},
+		"fw-grid-ticks": {
+			"type": "string",
+			"name": "Grid test: ticks of the clicks",
+			"description": "Empty (default): off. Type up to 4 ticks of recorded clicks, for example 581, 620, 671. After the windows, Analyze then moves these clicks independently of one another and runs EVERY combination to the end of the level (every other click stays where it was recorded). The result screen lists the passing combinations and a _grid.csv file holds all of them. Runs = (2 x range + 1) to the power of the number of clicks: 343 for 3 clicks at 3 ticks, 2401 for 4.",
+			"default": ""
+		},
+		"fw-grid-range": {
+			"type": "int",
+			"name": "Grid test: ticks either way",
+			"description": "How far each click of the grid test is moved earlier and later. 3 clicks: 3 ticks = 343 runs, 6 ticks = 2197 runs. 4 clicks: 3 ticks = 2401 runs, 6 ticks = 28561 runs (a long time: Cancel keeps the windows and the combinations already done).",
+			"default": 3,
+			"min": 1,
+			"max": 6
 		},
 		"fw-scan-range": {
 			"type": "int",

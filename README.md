@@ -55,6 +55,12 @@ The old risk (restoring game states with practice checkpoints) is gone: every ru
 2. **The state hash is `player-core-v1`, not the full game state**, and the **route signature sees player-state changes only** (no orb / pad / trigger hooks). Edge samples are therefore confirmed by runs to the end of the level, and every result says what it covers.
 3. **No fast tier yet.** Every run replays from the level start: correct, but slow on long macros. Speed has not been measured in the game.
 
+## What changed in 0.4.15 (the report: a wave release shows one ring although two release ticks work)
+**Not run in Geometry Dash** (Geode-free tests and the glue syntax check only). Long version in `changelog.md`.
+- **Fixed.** The wave rule now includes the mini size when a size portal lies between a click and its partner.
+- **Added.** `_runs.csv` lists every run of every window: the tick tried, the partner's tick, pass or death.
+- **Added (off by default).** Grid test: settings "Grid test: ticks of the clicks" (up to 4, for example `581, 620, 671`) and "Grid test: ticks either way". Analyze then runs every combination after the windows and writes `_grid.csv`.
+
 ## What changed in 0.4.12 (the report: the silent replay on "Wave challenge 11" still differs; find the earliest variable that differs)
 **Not run in Geometry Dash** (core 4948, view 500, analysis 80,476 checks; `tests/fw_adapter.sh`, 751 checks against the fake game; the glue syntax check). Short version; the long one is in `changelog.md`. **I do not know the cause; nothing was tuned; Analyze on this macro is expected to refuse again.**
 - **Known (files of 2026-12-22).** The two real playbacks are identical. The first value that differs is the cube's rotation at tick 569 (slope exit): real 255.913, silent without the game clock 0.000, with it 264.000 or 311.554 depending on the set-up. The portal timing at ticks 667-669 and the wave that follows are a consequence (computed from the dump numbers, not observed).

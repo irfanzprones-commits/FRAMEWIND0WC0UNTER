@@ -38,6 +38,7 @@ void putOptions(gdfwr::ByteWriter& w, const OptionsSnapshot& o, uint16_t format)
     if (format >= 3) w.u8(o.tapRule);
     if (format >= 4) w.u8(o.waveRule);
     if (format >= 5) w.u8(o.waveLocal);
+    if (format >= 6) w.u8(o.waveSize);
 }
 void getOptions(gdfwr::ByteReader& r, OptionsSnapshot& o, uint16_t format) {
     for (int* v : {&o.scanRange, &o.extendMax, &o.screenHorizon, &o.rejoinTicks, &o.confirmSmall, &o.repeats, &o.horizonPolicy, &o.baselineReplays, &o.canaryEvery}) *v = r.i32();
@@ -46,12 +47,13 @@ void getOptions(gdfwr::ByteReader& r, OptionsSnapshot& o, uint16_t format) {
     o.tapRule = format >= 3 && r.u8() != 0;
     o.waveRule = format >= 4 && r.u8() != 0;
     o.waveLocal = format >= 5 && r.u8() != 0;
+    o.waveSize = format >= 6 && r.u8() != 0;
 }
 
 }  // namespace
 
 std::vector<uint8_t> serializeResult(const ResultStore& s, uint16_t format) {
-    if (format != 1 && format != 2 && format != 3 && format != 4) format = kResultFormat;   // only the five known layouts exist
+    if (format < 1 || format > kResultFormat) format = kResultFormat;   // only the six known layouts exist
     gdfwr::ByteWriter w;
     w.u16(format);
     const ResultHeader& h = s.header;
@@ -86,6 +88,18 @@ std::vector<uint8_t> serializeResult(const ResultStore& s, uint16_t format) {
             w.i32(m.tau); w.u8(uint8_t(m.verdict)); w.u8(uint8_t(m.proof)); w.i32(m.deathTick); w.i32(m.routeIndex); w.u8(m.flags);
             if (format >= 4) w.i32(m.partnerTau);
         }
+        if (format >= 6) {
+            w.u32(uint32_t(r.runs.size()));
+            for (const auto& m : r.runs) { w.i32(m.tau); w.i32(m.partnerShift); w.u8(uint8_t(m.kind)); w.u8(uint8_t(m.verdict)); w.u8(uint8_t(m.proof)); w.i32(m.deathTick); }
+        }
+    }
+    if (format >= 6) {
+        const GridResult& g = s.grid;
+        w.u32(uint32_t(g.inputs.size()));
+        for (uint32_t i : g.inputs) w.u32(i);
+        w.i32(g.range); w.u8(g.complete); w.str(g.note);
+        w.u32(uint32_t(g.rows.size()));
+        for (const auto& row : g.rows) { w.u8(row.skipped); w.u8(uint8_t(row.verdict)); w.i32(row.deathTick); }
     }
     return std::move(w.buf);
 }
@@ -132,6 +146,7 @@ bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string
     }
     if (h.options.waveRule && h.options.windowModel != int(WindowModel::Linked)) return bad("the wave rule is on although the window model is not linked");
     if (h.options.waveLocal && !h.options.waveRule) return bad("the local half tick is on although the wave rule is not");
+    if (h.options.waveSize && !h.options.waveRule) return bad("the wave size is on although the wave rule is not");
     const uint32_t nr = r.count(60);
     s.records.reserve(nr);
     for (uint32_t i = 0; i < nr && r.ok(); i++) {
@@ -168,8 +183,47 @@ bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string
             m.verdict = Verdict(v); m.proof = PassProof(pf);
             w.samples.push_back(m);
         }
+        if (format >= 6) {
+            const uint32_t runs = r.count(15);
+            w.runs.reserve(runs);
+            for (uint32_t k = 0; k < runs && r.ok(); k++) {
+                RunRec m;
+                m.tau = r.i32(); m.partnerShift = r.i32();
+                const uint8_t kind = r.u8(), v = r.u8(), pf = r.u8();
+                m.deathTick = r.i32();
+                if (kind > uint8_t(RunKind::Repeat) || v > uint8_t(Verdict::Invalid) || pf > uint8_t(PassProof::Completed)) return bad("a run has an impossible value");
+                if (m.tau < -kMaxPartnerShift || m.tau > kMaxPartnerShift || (m.partnerShift != kPartnerStayed && (m.partnerShift < -kMaxPartnerShift || m.partnerShift > kMaxPartnerShift)))
+                    return bad("a run has an impossible offset");
+                m.kind = RunKind(kind); m.verdict = Verdict(v); m.proof = PassProof(pf);
+                w.runs.push_back(m);
+            }
+        }
         if (w.input >= s.inputs.size()) return bad("a window refers to an input that does not exist");
         s.records.push_back(std::move(w));
+    }
+    if (format >= 6) {
+        GridResult& g = s.grid;
+        const uint32_t clicks = r.count(4);
+        if (clicks > uint32_t(kGridMaxInputs)) return bad("the grid test has too many clicks");
+        for (uint32_t i = 0; i < clicks && r.ok(); i++) {
+            const uint32_t x = r.u32();
+            if (x >= s.inputs.size() || (!g.inputs.empty() && x <= g.inputs.back())) return bad("the clicks of the grid test are not valid");
+            g.inputs.push_back(x);
+        }
+        g.range = r.i32(); g.complete = r.u8() != 0; g.note = r.str();
+        if (g.range < 0 || g.range > kGridMaxRange) return bad("the grid test has an impossible range");
+        const uint32_t rows = r.count(6);
+        if (rows > g.planned()) return bad("the grid test has more rows than combinations");
+        g.rows.reserve(rows);
+        for (uint32_t i = 0; i < rows && r.ok(); i++) {
+            GridRun row;
+            row.skipped = r.u8() != 0;
+            const uint8_t v = r.u8();
+            row.deathTick = r.i32();
+            if (v > uint8_t(Verdict::Invalid)) return bad("the grid test has an impossible value");
+            row.verdict = Verdict(v);
+            g.rows.push_back(row);
+        }
     }
     if (!r.ok()) return bad("the analysis data is truncated");
     if (!r.atEnd()) return bad("there is unexpected data after the analysis");
@@ -246,7 +300,7 @@ std::string toJson(const ResultStore& s) {
          ", \"rejoinTicks\": " + std::to_string(p.rejoinTicks) + ", \"confirmSmall\": " + std::to_string(p.confirmSmall) + ", \"repeats\": " + std::to_string(p.repeats) +
          ", \"horizonPolicy\": " + std::to_string(p.horizonPolicy) + ", \"baselineReplays\": " + std::to_string(p.baselineReplays) + ", \"canaryEvery\": " + std::to_string(p.canaryEvery) +
          ", \"pruneDead\": " + (p.pruneDead ? "true" : "false") + ", \"requireRealPlayback\": " + (p.requireRealPlayback ? "true" : "false") + ", \"maxTrials\": " + std::to_string(p.maxTrials) +
-         ", \"windowModel\": " + esc(windowModelName(WindowModel(p.windowModel))) + ", \"tapRule\": " + (p.tapRule ? "true" : "false") + ", \"waveRule\": " + (p.waveRule ? "true" : "false") + ", \"waveLocal\": " + (p.waveLocal ? "true" : "false") + "},\n";
+         ", \"windowModel\": " + esc(windowModelName(WindowModel(p.windowModel))) + ", \"tapRule\": " + (p.tapRule ? "true" : "false") + ", \"waveRule\": " + (p.waveRule ? "true" : "false") + ", \"waveLocal\": " + (p.waveLocal ? "true" : "false") + ", \"waveSize\": " + (p.waveSize ? "true" : "false") + "},\n";
     o += "  \"run\": {\"startedUtc\": " + std::to_string(h.startedUtc) + ", \"finishedUtc\": " + std::to_string(h.finishedUtc) + ", \"trials\": " + std::to_string(h.trials) +
          ", \"ticksSimulated\": " + std::to_string(h.ticksSimulated) + ", \"canaries\": " + std::to_string(h.canaries) + ", \"complete\": " + (s.complete ? "true" : "false") +
          ", \"abortCode\": " + esc(s.abortCode) + ", \"abortMessage\": " + esc(s.abortMessage) + "},\n";
@@ -299,10 +353,59 @@ std::string toJson(const ResultStore& s) {
             if (m.flags & SampleFlag::ScreenFalsePass) o += ",\"screenFalsePass\":true";
             o += "}";
         }
+        o += "],\n     \"runs\": [";
+        for (size_t k = 0; k < w.runs.size(); k++) {
+            const RunRec& m = w.runs[k];
+            if (k) o += ",";
+            o += "{\"tau\":" + std::to_string(m.tau) + ",\"partnerShift\":" + (m.partnerShift == kPartnerStayed ? std::string("null") : std::to_string(m.partnerShift)) +
+                 ",\"kind\":\"" + runKindName(m.kind) + "\",\"verdict\":\"" + verdictName(m.verdict) + "\"";
+            if (m.verdict == Verdict::Death) o += ",\"deathTick\":" + std::to_string(m.deathTick);
+            o += "}";
+        }
         o += "]}";
         o += i + 1 < s.records.size() ? ",\n" : "\n";
     }
-    o += "  ]\n}\n";
+    o += "  ]";
+    if (s.grid.asked()) {
+        const GridResult& g = s.grid;
+        o += ",\n  \"grid\": {\"inputs\": [";
+        for (size_t k = 0; k < g.inputs.size(); k++) o += (k ? "," : "") + std::to_string(g.inputs[k]);
+        o += "], \"range\": " + std::to_string(g.range) + ", \"planned\": " + std::to_string(g.planned()) + ", \"done\": " + std::to_string(g.rows.size()) +
+             ", \"complete\": " + (g.complete ? "true" : "false") + ", \"note\": " + esc(g.note) + "}";
+    }
+    o += "\n}\n";
+    return o;
+}
+
+// v0.4.15: one row per run: the tick the click was moved to, the tick its partner was moved to, and what happened
+std::string toRunsCsv(const ResultStore& s) {
+    std::string o = "input,edge,tick,run_tick,partner_tick,partner_run_tick,kind,verdict,proof,death_tick\n";
+    for (const auto& w : s.records) {
+        int32_t partnerTick = -1;                       // the next input of the same player (also for a tap press, whose release only moves along once the press would pass it)
+        for (size_t j = size_t(w.input) + 1; j < s.inputs.size(); j++)
+            if (s.inputs[j].player == w.player) { partnerTick = s.inputs[j].tick; break; }
+        for (const auto& m : w.runs) {
+            const bool moved = m.partnerShift != kPartnerStayed && partnerTick >= 0;
+            o += std::to_string(w.input) + "," + edgeName(w.edge) + "," + std::to_string(w.tick) + "," + std::to_string(w.tick + m.tau) + "," +
+                 (moved ? std::to_string(partnerTick) + "," + std::to_string(partnerTick + m.partnerShift) : std::string(",")) + "," + runKindName(m.kind) + "," + verdictName(m.verdict) + "," +
+                 (m.verdict == Verdict::Pass ? proofName(m.proof) : "") + "," + (m.verdict == Verdict::Death ? std::to_string(m.deathTick) : std::string()) + "\n";
+        }
+    }
+    return o;
+}
+
+std::string toGridCsv(const ResultStore& s) {
+    const GridResult& g = s.grid;
+    std::string o = "combination";
+    for (uint32_t i : g.inputs) o += ",click_at_" + std::to_string(s.inputs[i].tick);
+    o += ",verdict,death_tick\n";
+    for (size_t k = 0; k < g.rows.size(); k++) {
+        const GridRun& row = g.rows[k];
+        const std::vector<int> off = gridOffsets(k, g.inputs.size(), g.range);
+        o += std::to_string(k + 1);
+        for (size_t j = 0; j < g.inputs.size(); j++) o += "," + std::to_string(s.inputs[g.inputs[j]].tick + off[j]);
+        o += std::string(",") + (row.skipped ? "not-run" : verdictName(row.verdict)) + "," + (!row.skipped && row.verdict == Verdict::Death ? std::to_string(row.deathTick) : std::string()) + "\n";
+    }
     return o;
 }
 

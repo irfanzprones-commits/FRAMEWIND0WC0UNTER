@@ -350,7 +350,7 @@ TEST(a_result_with_the_wave_rule_round_trips_is_canonical_and_old_files_are_read
     CHECK_EQ(int(bytes[0]), int(kResultFormat));
     ResultStore back; std::string err;
     CHECK_MSG(parseResult(bytes.data(), bytes.size(), back, err), err);
-    CHECK(sameStore(on, back));                                          // every field, including the partner offset of every sample
+    CHECK(sameStore(on, back) && newFieldsEqual(on, back));                                          // every field, including the partner offset of every sample
     CHECK(back.header.options.waveRule);
     CHECK(serializeResult(back) == bytes);                               // canonical
     for (size_t n = 0; n < bytes.size(); n += (n < 300 ? 1 : 13)) CHECK_MSG(!parseResult(bytes.data(), n, back, err), "length " + std::to_string(n));
@@ -360,7 +360,7 @@ TEST(a_result_with_the_wave_rule_round_trips_is_canonical_and_old_files_are_read
     CHECK(old[0] == 3 && old.size() < cur.size());
     CHECK_MSG(parseResult(old.data(), old.size(), back, err), err);
     CHECK(sameStore(plain, back) && !back.header.options.waveRule);
-    CHECK(serializeResult(back) == cur);                                 // written again: the current format
+    CHECK(serializeResult(back) == serializeResult(beforeFormat6(plain)));   // written again: the current format
     // what cannot be true is rejected
     auto rejects = [&](ResultStore x, const char* what, const char* word) {
         const auto b = serializeResult(x);

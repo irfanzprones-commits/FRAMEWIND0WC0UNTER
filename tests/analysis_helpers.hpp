@@ -57,7 +57,14 @@ inline IntervalSet oracleSet(const toy::Game& g, const BaselineRecord& base, con
 }
 inline toy::Level spikeLevel() { toy::Level l; l.endX = 300; l.spikes = {{150, 2, 30}}; return l; }
 inline std::vector<InputEvent> oneJump(int p = 142, int r = 150) { return {press(p, 0), release(r, 1)}; }
-// Deep equality of two results (every field the file format stores).
+// What a layout older than format 6 can hold of a result: no run list, no grid test (and no wave size, which only a wave-rule result carries).
+inline ResultStore beforeFormat6(ResultStore r) {
+    for (auto& w : r.records) w.runs.clear();
+    r.grid = {};
+    r.header.options.waveSize = false;
+    return r;
+}
+// Deep equality of two results (every field the file format stores; the run lists and the grid test are compared by newFieldsEqual).
 inline bool sameStore(const ResultStore& a, const ResultStore& b) {
     const auto &x = a.header, &y = b.header;
     if (x.spec != y.spec || x.gameVersion != y.gameVersion || x.loaderVersion != y.loaderVersion || x.modVersion != y.modVersion || x.levelId != y.levelId || x.levelName != y.levelName ||
@@ -83,4 +90,9 @@ inline bool sameStore(const ResultStore& a, const ResultStore& b) {
     return true;
 }
 
+inline bool newFieldsEqual(const ResultStore& a, const ResultStore& b) {
+    if (a.records.size() != b.records.size() || !(a.grid == b.grid)) return false;
+    for (size_t i = 0; i < a.records.size(); i++) if (!(a.records[i].runs == b.records[i].runs)) return false;
+    return true;
+}
 }  // namespace th

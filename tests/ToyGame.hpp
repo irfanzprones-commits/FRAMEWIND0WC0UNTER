@@ -30,6 +30,8 @@ struct Level {
     // v0.4.6: a FLOOR for the wave. The wave cannot go below y = 0 and SLIDES along it (vertical speed 0) while the button is up, so it starts a level flat: the first press turns
     // it from flat to a slope (a turn of ONE slope), where every turn between two slopes is TWO. This is the situation of the wave rule (analysis/Search.hpp).
     bool waveFloor = false;
+    // v0.4.15: a MINI section of the wave. From this tick on the wave moves TWO units per tick while its recorded vertical speed stays +-1, as measured in the real game.
+    int miniFrom = INT_MAX;
     std::vector<Wall> corridor;
     // The mode the player is in at the start (0 cube, 1 ship, 2 ufo, 3 ball, 4 wave, 5 robot, 6 spider, 7 swing). The toy's physics is the same in every mode (the
     // mode is only what the game REPORTS, so that the tap rule can be tested on any physics); a portal k changes it to k % 8, as before.
@@ -180,7 +182,7 @@ private:
     void step(int t, State& s, Route& route, bool& dead, bool& end) const {
         if (lvl.wave) {
             if (lvl.waveFloor && s.y <= 0 && !s.held) { s.vy = 0; s.y = 0; }      // sliding along the floor: flat
-            else { s.vy = s.held ? 1 : -1; s.y += s.vy; }
+            else { s.vy = s.held ? 1 : -1; s.y += s.vy * (t >= lvl.miniFrom ? 2 : 1); }
             const int x = t + 1;
             if (x >= 0 && size_t(x) < lvl.corridor.size() && (s.y < lvl.corridor[size_t(x)].lo || s.y > lvl.corridor[size_t(x)].hi)) dead = true;
             if (x >= lvl.endX) end = true;
