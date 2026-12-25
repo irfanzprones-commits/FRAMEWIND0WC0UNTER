@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.15-alpha.1",
+	"version": "v0.4.16-alpha.1",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -206,6 +206,20 @@
 			"name": "Wave: judge the leftover half tick until the next click",
 			"description": "On (default; needs 'Wave: keep the height when a click moves'): moving the first press of a wave by an ODD number of ticks cannot keep the height exactly, because the partner would have to move by half a tick. Whole ticks leave the wave one slope too high or too low for the rest of the level, so until 0.4.7 the click read as narrow as the TIGHTEST place far later in the level (1 in the full level, 3 in the same level cut after the click). With this on, such an offset is judged until the NEXT click of the same player has acted: the click, the stretch to its partner and the stretch to the next click must be survived; what comes after is that next click's own window. Such an offset is listed in the note of the window and its sample says 'local'. Off: every pass is a run to the end of the level (0.4.6 and 0.4.7). A result made with the other setting is never reused.",
 			"default": true
+		},
+		"fw-desync-rule": {
+			"type": "bool",
+			"name": "Count desync ticks",
+			"description": "On (default), in every game mode: moving a click can leave the run slightly off the recorded one, so that LATER recorded ticks stop working although the moved click itself survives. With this on, such a tick is checked again: it counts when the run survives this click and the next one, with the next click where it was recorded or moved a few ticks. It is marked as a desync tick (DESYNC in the result, the tick list in the note of the window). It does NOT mean that the rest of the recording still works. Takes the place of 'Wave: judge the leftover half tick'. Analyze needs more runs. Off: the rules of 0.4.15. A result made with the other setting is never reused.",
+			"default": true
+		},
+		"fw-desync-range": {
+			"type": "int",
+			"name": "Desync check: ticks the next click may move",
+			"description": "How far the next click may be moved, either way, to see whether a desync tick survives (needs 'Count desync ticks'). 3 is the default. Larger values need more runs.",
+			"default": 3,
+			"min": 1,
+			"max": 12
 		},
 		"fw-grid-ticks": {
 			"type": "string",

@@ -193,9 +193,9 @@ TEST(the_local_half_tick_is_recorded_round_trips_and_old_files_say_off) {
     CHECK(on.store.header.options.waveRule && on.store.header.options.waveLocal);
     const auto off = run(levelOf(fullMacro(), tightAfterNextClick()), fullMacro(), false);
     CHECK(off.store.header.options.waveRule && !off.store.header.options.waveLocal);
-    CHECK_EQ(int(kResultFormat), 6);
+    CHECK_EQ(int(kResultFormat), 7);
     const auto bytes = serializeResult(on.store);
-    CHECK_EQ(int(bytes[0]), 6);
+    CHECK_EQ(int(bytes[0]), 7);
     ResultStore back;
     std::string why;
     CHECK(parseResult(bytes.data(), bytes.size(), back, why));

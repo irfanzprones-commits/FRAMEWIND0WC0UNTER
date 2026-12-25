@@ -40,6 +40,8 @@ FwSettings readFwSettings() {
     o.tapRule = m->getSettingValue<bool>("fw-tap-rule");   // cube, ufo, ball, spider, swing: only presses are measured, each moving alone
     o.waveRule = m->getSettingValue<bool>("fw-wave-rule"); // wave: the partner click moves by what keeps the height of the wave (analysis/Search.hpp)
     o.waveLocal = m->getSettingValue<bool>("fw-wave-local"); // wave: the half tick that no whole tick pays back is judged until the next click (analysis/Search.hpp)
+    o.desyncRule = m->getSettingValue<bool>("fw-desync-rule");   // every mode: count a tick whose click survives although the later recorded ticks do not (analysis/Search.hpp)
+    o.desyncRange = clampInt(m->getSettingValue<int64_t>("fw-desync-range"), 1, 12);
     auto h = m->getSettingValue<std::string>("fw-horizon");
     o.search.horizon = h == "screen" ? gdfwr::fw::HorizonPolicy::Screen : h == "thorough" ? gdfwr::fw::HorizonPolicy::Thorough : gdfwr::fw::HorizonPolicy::ConfirmEdges;
     // v0.4.15: the grid test (analysis/Engine.hpp): every combination of a few chosen clicks, after the windows

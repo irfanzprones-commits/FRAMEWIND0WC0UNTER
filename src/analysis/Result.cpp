@@ -23,6 +23,15 @@ int WindowRecord::effectiveTicks() const {
     return p ? p->ticks() : 0;
 }
 
+int WindowRecord::desyncTicks() const {
+    if (headlineTicks() == 0) return 0;
+    const Interval p = *primaryRaw();
+    int n = 0;
+    for (const auto& m : samples)
+        if ((m.flags & SampleFlag::Desync) && p.contains(int(m.tau) - rawOrigin)) n++;
+    return n;
+}
+
 EdgeBlocker WindowRecord::blockerAt(int tau) const {
     EdgeBlocker b;
     b.tau = tau;
@@ -70,6 +79,7 @@ const char* runKindName(RunKind k) {
         case RunKind::Search: return "search";
         case RunKind::Confirm: return "confirm";
         case RunKind::Repeat: return "repeat";
+        case RunKind::Desync: return "desync";
     }
     return "?";
 }

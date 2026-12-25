@@ -1,4 +1,5 @@
 #include "ResultIO.hpp"
+#include "Search.hpp"   // nextActingInput
 
 #include <charconv>
 #include <cstdio>
@@ -39,6 +40,7 @@ void putOptions(gdfwr::ByteWriter& w, const OptionsSnapshot& o, uint16_t format)
     if (format >= 4) w.u8(o.waveRule);
     if (format >= 5) w.u8(o.waveLocal);
     if (format >= 6) w.u8(o.waveSize);
+    if (format >= 7) { w.u8(o.desyncRule); w.i32(o.desyncRange); }
 }
 void getOptions(gdfwr::ByteReader& r, OptionsSnapshot& o, uint16_t format) {
     for (int* v : {&o.scanRange, &o.extendMax, &o.screenHorizon, &o.rejoinTicks, &o.confirmSmall, &o.repeats, &o.horizonPolicy, &o.baselineReplays, &o.canaryEvery}) *v = r.i32();
@@ -48,12 +50,13 @@ void getOptions(gdfwr::ByteReader& r, OptionsSnapshot& o, uint16_t format) {
     o.waveRule = format >= 4 && r.u8() != 0;
     o.waveLocal = format >= 5 && r.u8() != 0;
     o.waveSize = format >= 6 && r.u8() != 0;
+    if (format >= 7) { o.desyncRule = r.u8() != 0; o.desyncRange = r.i32(); }
 }
 
 }  // namespace
 
 std::vector<uint8_t> serializeResult(const ResultStore& s, uint16_t format) {
-    if (format < 1 || format > kResultFormat) format = kResultFormat;   // only the six known layouts exist
+    if (format < 1 || format > kResultFormat) format = kResultFormat;   // only the seven known layouts exist
     gdfwr::ByteWriter w;
     w.u16(format);
     const ResultHeader& h = s.header;
@@ -82,6 +85,7 @@ std::vector<uint8_t> serializeResult(const ResultStore& s, uint16_t format) {
         w.u8(uint8_t(r.rawBasis)); w.i32(r.rawOrigin); w.i32(r.rangeLo); w.i32(r.rangeHi); w.i32(r.resolution);
         w.u8(r.toCompletion); w.i32(r.screenHorizon); w.u32(r.trials); w.u32(r.screenFalsePasses);
         if (format >= 2) { w.u8(r.linked); w.i32(r.partnerTick); }
+        if (format >= 7) w.i32(r.desyncNextTick);
         w.str(r.note);
         w.u32(uint32_t(r.samples.size()));
         for (const auto& m : r.samples) {
@@ -165,6 +169,10 @@ bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string
             w.linked = r.u8() != 0; w.partnerTick = r.i32();
             if (w.partnerTick < -1 || w.linked != (w.partnerTick >= 0)) return bad("a window has an impossible partner input");
         }
+        if (format >= 7) {
+            w.desyncNextTick = r.i32();
+            if (w.desyncNextTick < -1) return bad("a window has an impossible desync input");
+        }
         w.note = r.str();
         const uint32_t nm = r.count(15);
         w.samples.reserve(nm);
@@ -191,7 +199,7 @@ bool parseResult(const uint8_t* data, size_t size, ResultStore& out, std::string
                 m.tau = r.i32(); m.partnerShift = r.i32();
                 const uint8_t kind = r.u8(), v = r.u8(), pf = r.u8();
                 m.deathTick = r.i32();
-                if (kind > uint8_t(RunKind::Repeat) || v > uint8_t(Verdict::Invalid) || pf > uint8_t(PassProof::Completed)) return bad("a run has an impossible value");
+                if (kind > uint8_t(RunKind::Desync) || v > uint8_t(Verdict::Invalid) || pf > uint8_t(PassProof::Completed)) return bad("a run has an impossible value");
                 if (m.tau < -kMaxPartnerShift || m.tau > kMaxPartnerShift || (m.partnerShift != kPartnerStayed && (m.partnerShift < -kMaxPartnerShift || m.partnerShift > kMaxPartnerShift)))
                     return bad("a run has an impossible offset");
                 m.kind = RunKind(kind); m.verdict = Verdict(v); m.proof = PassProof(pf);
@@ -300,7 +308,7 @@ std::string toJson(const ResultStore& s) {
          ", \"rejoinTicks\": " + std::to_string(p.rejoinTicks) + ", \"confirmSmall\": " + std::to_string(p.confirmSmall) + ", \"repeats\": " + std::to_string(p.repeats) +
          ", \"horizonPolicy\": " + std::to_string(p.horizonPolicy) + ", \"baselineReplays\": " + std::to_string(p.baselineReplays) + ", \"canaryEvery\": " + std::to_string(p.canaryEvery) +
          ", \"pruneDead\": " + (p.pruneDead ? "true" : "false") + ", \"requireRealPlayback\": " + (p.requireRealPlayback ? "true" : "false") + ", \"maxTrials\": " + std::to_string(p.maxTrials) +
-         ", \"windowModel\": " + esc(windowModelName(WindowModel(p.windowModel))) + ", \"tapRule\": " + (p.tapRule ? "true" : "false") + ", \"waveRule\": " + (p.waveRule ? "true" : "false") + ", \"waveLocal\": " + (p.waveLocal ? "true" : "false") + ", \"waveSize\": " + (p.waveSize ? "true" : "false") + "},\n";
+         ", \"windowModel\": " + esc(windowModelName(WindowModel(p.windowModel))) + ", \"tapRule\": " + (p.tapRule ? "true" : "false") + ", \"waveRule\": " + (p.waveRule ? "true" : "false") + ", \"waveLocal\": " + (p.waveLocal ? "true" : "false") + ", \"waveSize\": " + (p.waveSize ? "true" : "false") + ", \"desyncRule\": " + (p.desyncRule ? "true" : "false") + ", \"desyncRange\": " + std::to_string(p.desyncRange) + "},\n";
     o += "  \"run\": {\"startedUtc\": " + std::to_string(h.startedUtc) + ", \"finishedUtc\": " + std::to_string(h.finishedUtc) + ", \"trials\": " + std::to_string(h.trials) +
          ", \"ticksSimulated\": " + std::to_string(h.ticksSimulated) + ", \"canaries\": " + std::to_string(h.canaries) + ", \"complete\": " + (s.complete ? "true" : "false") +
          ", \"abortCode\": " + esc(s.abortCode) + ", \"abortMessage\": " + esc(s.abortMessage) + "},\n";
@@ -339,7 +347,7 @@ std::string toJson(const ResultStore& s) {
              ", \"totalTicks\": " + std::to_string(w.effective.totalTicks()) + ", \"pieces\": " + std::to_string(w.effective.pieceCount()) + "},\n";
         o += std::string("     \"linked\": ") + (w.linked ? "true" : "false") + ", \"partnerTick\": " + std::to_string(w.partnerTick) + ", \"ends\": {\"early\": " +
              blockerJson(w.headlineBlockerEarly()) + ", \"late\": " + blockerJson(w.headlineBlockerLate()) + "},\n";
-        o += "     \"headlineTicks\": " + std::to_string(w.headlineTicks()) + ", \"range\": [" + std::to_string(w.rangeLo) + "," + std::to_string(w.rangeHi) + "], \"resolution\": " + std::to_string(w.resolution) +
+        o += "     \"headlineTicks\": " + std::to_string(w.headlineTicks()) + ", \"desyncTicks\": " + std::to_string(w.desyncTicks()) + ", \"desyncNextTick\": " + std::to_string(w.desyncNextTick) + ", \"range\": [" + std::to_string(w.rangeLo) + "," + std::to_string(w.rangeHi) + "], \"resolution\": " + std::to_string(w.resolution) +
              ", \"horizon\": " + esc(w.toCompletion ? "completion" : "screen:" + std::to_string(w.screenHorizon)) + ", \"trials\": " + std::to_string(w.trials) +
              ", \"screenFalsePasses\": " + std::to_string(w.screenFalsePasses) + ", \"note\": " + esc(w.note) + ",\n     \"samples\": [";
         for (size_t k = 0; k < w.samples.size(); k++) {
@@ -351,6 +359,7 @@ std::string toJson(const ResultStore& s) {
             if (m.verdict == Verdict::Diverged) o += ",\"routeIndex\":" + std::to_string(m.routeIndex);
             if (m.partnerTau != kPartnerAsTau) o += ",\"partnerTau\":" + std::to_string(m.partnerTau);   // the wave rule moved the partner by its own offset
             if (m.flags & SampleFlag::ScreenFalsePass) o += ",\"screenFalsePass\":true";
+            if (m.flags & SampleFlag::Desync) o += ",\"desync\":true";
             o += "}";
         }
         o += "],\n     \"runs\": [";
@@ -382,12 +391,16 @@ std::string toRunsCsv(const ResultStore& s) {
     std::string o = "input,edge,tick,run_tick,partner_tick,partner_run_tick,kind,verdict,proof,death_tick\n";
     for (const auto& w : s.records) {
         int32_t partnerTick = -1;                       // the next input of the same player (also for a tap press, whose release only moves along once the press would pass it)
+        const size_t acting = nextActingInput(s.inputs, w.input, s.tapSeqs);
         for (size_t j = size_t(w.input) + 1; j < s.inputs.size(); j++)
             if (s.inputs[j].player == w.player) { partnerTick = s.inputs[j].tick; break; }
         for (const auto& m : w.runs) {
-            const bool moved = m.partnerShift != kPartnerStayed && partnerTick >= 0;
+            // a downstream survival check moves the next input that does something, which in a tap mode is not the next one in the list
+            const bool desync = m.kind == RunKind::Desync || (m.kind == RunKind::Repeat && w.desyncNextTick >= 0 && std::any_of(w.samples.begin(), w.samples.end(), [&](const SampleRec& x) { return x.tau == m.tau && (x.flags & SampleFlag::Desync); }));
+            const int32_t pt = !desync ? partnerTick : w.desyncNextTick >= 0 ? w.desyncNextTick : acting != kNoInput ? s.inputs[acting].tick : -1;
+            const bool moved = m.partnerShift != kPartnerStayed && pt >= 0;
             o += std::to_string(w.input) + "," + edgeName(w.edge) + "," + std::to_string(w.tick) + "," + std::to_string(w.tick + m.tau) + "," +
-                 (moved ? std::to_string(partnerTick) + "," + std::to_string(partnerTick + m.partnerShift) : std::string(",")) + "," + runKindName(m.kind) + "," + verdictName(m.verdict) + "," +
+                 (moved ? std::to_string(pt) + "," + std::to_string(pt + m.partnerShift) : std::string(",")) + "," + runKindName(m.kind) + "," + verdictName(m.verdict) + "," +
                  (m.verdict == Verdict::Pass ? proofName(m.proof) : "") + "," + (m.verdict == Verdict::Death ? std::to_string(m.deathTick) : std::string()) + "\n";
         }
     }
@@ -418,14 +431,14 @@ static std::string csvField(const std::string& s) {
 
 std::string toCsv(const ResultStore& s) {
     std::string o = "input,tick,player,edge,status,headline_ticks,raw_basis,raw_origin,effective_ticks,pieces,limit_early,limit_late,range_lo,range_hi,horizon,trials,screen_false_passes,"
-                    "linked,partner_tick,early_end,early_death_tick,early_ticks_after,late_end,late_death_tick,late_ticks_after,later_limit,tap,note\n";
+                    "linked,partner_tick,early_end,early_death_tick,early_ticks_after,late_end,late_death_tick,late_ticks_after,later_limit,tap,note,desync_ticks\n";
     size_t next = 0;                                   // the records are in input order: the releases that were not measured are put between them, so that every input has a row
     auto notMeasuredRows = [&](size_t upTo) {
         for (; next < upTo && next < s.inputs.size(); next++) {
             const auto& e = s.inputs[next];
             if (e.edge != Edge::Release || !s.isTap(e.seq)) continue;
             if (std::any_of(s.records.begin(), s.records.end(), [&](const WindowRecord& w) { return w.input == next; })) continue;
-            o += std::to_string(next) + "," + std::to_string(e.tick) + "," + std::to_string(e.player + 1) + ",release,not-measured" + std::string(22, ',') + "1,tap mode: the release does nothing\n";
+            o += std::to_string(next) + "," + std::to_string(e.tick) + "," + std::to_string(e.player + 1) + ",release,not-measured" + std::string(22, ',') + "1,tap mode: the release does nothing,0\n";
         }
     };
     for (const auto& w : s.records) {
@@ -436,7 +449,7 @@ std::string toCsv(const ResultStore& s) {
              std::to_string(w.headlineTicks()) + "," + rawBasisName(w.rawBasis) + "," + std::to_string(w.rawOrigin) + "," + std::to_string(w.effectiveTicks()) + "," +
              std::to_string(w.effective.pieceCount()) + "," + limitName(w.limitEarly) + "," + limitName(w.limitLate) + "," + std::to_string(w.rangeLo) + "," + std::to_string(w.rangeHi) + "," +
              (w.toCompletion ? "completion" : "screen") + "," + std::to_string(w.trials) + "," + std::to_string(w.screenFalsePasses) + "," +
-             (w.linked ? "1" : "0") + "," + std::to_string(w.partnerTick) + blockerCsv(be) + blockerCsv(bl) + "," + ((be.later || bl.later) ? "1" : "0") + "," + (s.isTap(w.seq) ? "1" : "0") + "," + csvField(w.note) + "\n";
+             (w.linked ? "1" : "0") + "," + std::to_string(w.partnerTick) + blockerCsv(be) + blockerCsv(bl) + "," + ((be.later || bl.later) ? "1" : "0") + "," + (s.isTap(w.seq) ? "1" : "0") + "," + csvField(w.note) + "," + std::to_string(w.desyncTicks()) + "\n";
     }
     notMeasuredRows(s.inputs.size());
     return o;

@@ -126,6 +126,7 @@ AnalysisData makeLegacyView(const fw::ResultStore& r, const std::vector<Action>&
             if (laterEnd(rin) || laterEnd(rout)) f |= ClickFlag::LaterLimit;
             if (c.out.releaseInsensitive && !relTap) f |= ClickFlag::ReleaseInsensitive;
             if (pressTap) f |= ClickFlag::TapMode;
+            if ((rin && rin->desyncTicks()) || (rout && rout->desyncTicks())) f |= ClickFlag::Desync;
             if (opt.randomAfter && opt.randomAfter(c.press, p)) f |= ClickFlag::Random;
             c.flags = f;
             d.clicks.push_back(std::move(c));
@@ -171,6 +172,10 @@ std::vector<std::string> explainLines(const fw::ResultStore* r) {
                       "off for the rest of the level. Such an offset is judged until the NEXT click of the same player has acted (marked 'local' in the exports and listed in the note of the window), "
                       "not to the end of the level, so the window is what the click itself allows and does not shrink to the tightest place far later in the level. Every other offset is a run to "
                       "the end. The setting 'Wave: judge the leftover half tick until the next click' turns this off.");
+    if (r->header.options.desyncRule)
+        out.push_back("DESYNC TICKS: a moved click can survive while LATER recorded ticks stop working. Such a tick is counted when the run survives this click and the next one (the "
+                      "next click where it was recorded, or moved by a few ticks), in every mode. The click is flagged DESYNC and the note of its window lists the ticks. A desync tick "
+                      "does not mean that the rest of the recording still works. The setting 'Count desync ticks' turns this off.");
     if (r->header.options.tapRule && !r->tapSeqs.empty())   // asked for and applied to at least one input (a game that cannot report the mode applies it to none)
         out.push_back("TAP RULE: in the cube, UFO, ball, spider and swing modes a click answers one press with one action and the release does nothing, so only the PRESS is measured, "
                       "with the press moving alone (every other click stays where it was recorded), and the release gets no window, no ring and no count. A press cannot pass its own "

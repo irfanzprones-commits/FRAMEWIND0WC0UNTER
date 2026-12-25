@@ -463,6 +463,7 @@ std::string flagsText(uint32_t f) {
     if (f & Unstable) s += " UNSTABLE";
     if (f & RawUnresolved) s += " RAW-UNRESOLVED";
     if (f & LaterLimit) s += " LATER-LIMIT";
+    if (f & Desync) s += " DESYNC";   // some counted ticks survive the click itself, but not with the rest of the recording
     if (f & TapMode) s += " TAP";     // a tap mode (cube, ufo, ball, spider, swing): the press was measured alone, the release was not measured
     return s;
 }

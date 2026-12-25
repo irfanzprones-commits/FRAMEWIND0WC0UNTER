@@ -60,6 +60,18 @@
 // of this click. The release of a tap is not measured at all (the Engine leaves it out and the result lists it in ResultStore::tapSeqs). One thing is forced by the order of
 // the inputs: a press cannot pass its own release (that would be another macro). From the offset at which it would (tau >= the hold) the release is moved along with it
 // by the same amount, so the window is not cut off at the release. Everything else (the neighbours, the buffer exception, the confirmation runs) works as before.
+//
+// THE DESYNC RULE (v0.4.16; SearchOptions::desync, EngineOptions::desyncRule): the DOWNSTREAM SURVIVAL CHECK, in every mode. Moving a tick can leave the run a little off the
+// recorded one, so that LATER recorded ticks stop working although the moved click itself survives. Such an offset is not a failure of this click. With the rule on, an offset
+// that fails the normal search (or passes screening and fails the run to the end) is checked again:
+//   NEXT   = the next input of the same player that does something (the release of a tap press does nothing and is skipped)
+//   AFTER  = the one after NEXT
+// The offset is a DESYNC TICK when, for NEXT as recorded or moved by a few ticks (the normal search's own moves, 0, the offset, and -desyncRange .. +desyncRange), the run is
+// alive and on route up to and including the tick of AFTER (to the end of the level when there is no AFTER). It counts in the window like any passing offset, and its sample
+// carries SampleFlag::Desync and the move of NEXT (partnerTau). A death before NEXT can matter fails the offset without further runs. What happens after AFTER belongs to
+// later windows and is not looked at, so a desync tick does NOT say that the rest of the recording still works. This rule supersedes THE LEFTOVER HALF TICK: every offset is
+// first run the normal way, and the local check is the same horizon for every mode. So that clean and desync ticks are told apart, every pass of a piece of up to
+// kDesyncLabelTicks ticks is confirmed to the end of the level (unless HorizonPolicy::Screen).
 #pragma once
 #include <climits>
 #include <map>
@@ -91,7 +103,13 @@ struct SearchOptions {
     std::vector<uint32_t> tapPresses;  // presses (by seq) that are applied in a tap mode: each is measured alone, its release only moves along once the press would pass it
     std::vector<uint32_t> waveInputs;  // inputs (by seq) that are applied in the wave: a pair of them is moved by the wave rule (see above). Empty = the rule is off.
     bool waveLocal = false;            // v0.4.8: with the wave rule, an offset that leaves only half a tick of height unpaid is judged until the next click of the player (see THE LEFTOVER HALF TICK)
+    bool desync = false;               // v0.4.16: the desync rule (see above)
+    int desyncRange = 3;               // how far the next input may be moved by the downstream survival check, either way
+    std::vector<uint32_t> idlePresses; // desync rule: presses (by seq) in a tap mode, whose release does nothing downstream (tapPresses count too)
 };
+
+// Pieces of up to this many ticks have every pass confirmed when the desync rule is on (the same size up to which a ring is drawn).
+inline constexpr int kDesyncLabelTicks = 24;
 
 // Query::partnerTau when the partner moves by the same offset as the click (the linked model of 0.4.1; every query that the wave rule does not touch).
 inline constexpr int kPartnerSameAsTau = INT_MIN;
@@ -101,6 +119,8 @@ struct Query {
     bool repeat = false;          // an identical re-run (stability)
     bool remove = false;          // the comparison run without this click
     int partnerTau = kPartnerSameAsTau;   // linked model: how far the PARTNER moves in this trial (the wave rule moves it by its own offset)
+    bool desync = false;          // a downstream survival check: the input moves by tau, the NEXT input by nextShift
+    int nextShift = 0;
 };
 
 // The input list of a trial in which input `index` is moved by `tau` ticks. Order = tick order; inputs on the same tick keep the baseline's order.
@@ -111,6 +131,9 @@ std::vector<InputEvent> removedInputs(const std::vector<InputEvent>& base, size_
 int lastChangedTick(const std::vector<InputEvent>& base, size_t index, int tau);
 int lastChangedTickOfRemoval(const std::vector<InputEvent>& base, size_t index);
 constexpr size_t kNoInput = size_t(-1);
+// The next input of the same player after `index` that does something: the release of a press listed in `idlePresses` is skipped. kNoInput when there is none, or when it
+// is listed in `noPartner` (the synthetic last release).
+size_t nextActingInput(const std::vector<InputEvent>& base, size_t index, const std::vector<uint32_t>& idlePresses, const std::vector<uint32_t>& noPartner = {});
 size_t pairedRelease(const std::vector<InputEvent>& base, size_t pressIndex);   // kNoInput when the press has no release
 // The input that moves WITH `index` in the linked model: the next input of the same player after it (a press: its release; a release: the next press).
 // kNoInput when there is none. An input listed in `noPartner` (by seq) is never a partner.
@@ -187,6 +210,15 @@ private:
     // v0.4.8 (waveLocal): does this query leave only the half tick that whole ticks cannot pay back, and is there a next input of the player to judge it until?
     bool residualLocal(const Query& q) const;
     void advanceExtension(int tau, const Outcome& o);
+    // the desync rule
+    struct Failure { int shift; int deathTick; };                  // a failed run of one offset: the move of the NEXT input in it, and its death tick (-1: not a death)
+    int desyncHorizon() const;                                     // the tick of AFTER; INT_MAX when there is none
+    std::optional<std::vector<InputEvent>> desyncInputs(int tau, int shift) const;   // nullopt: the move would change the order of inputs or leave the level
+    bool diesTheSame(int tau, int shift) const;                    // an earlier run already shows that this check cannot pass
+    void noteFailure(const Query& q, const Outcome& o);
+    bool beginDesyncCheck(int tau);                                // true: a check is now pending
+    std::optional<Query> nextDesyncQuery();
+    void acceptDesync(const Query& q, const Outcome& o);
     std::optional<int> nextConfirm() const;
     void buildRepeatQueue();
     void rawWindow(WindowRecord& w) const;
@@ -202,6 +234,13 @@ private:
     int partnerHiTick_ = INT_MAX;                 // the last tick the partner may be moved to (before the next input of the same player; the level end when there is none)
     int localHorizonTick_ = -1;                   // v0.4.8: the tick of the next input of the same player after the partner (the end of what a local run follows); -1 = there is none
     std::map<int, int> chosen_;                   // offset -> Query::partnerTau of the run that decided its sample
+    size_t next_ = kNoInput, after_ = kNoInput;   // desync rule: NEXT and AFTER (see above); kNoInput while the rule is off
+    bool nextIdleRelease_ = false;                // NEXT is a tap press: its release does nothing and only moves along once NEXT would pass it
+    std::map<int, std::vector<Failure>> failures_;
+    std::map<int, int> desyncShift_;              // offset -> move of NEXT in the check that accepted it
+    std::vector<int> checkQueue_;                 // the moves of NEXT still to be tried for checkTau_
+    size_t checkPos_ = 0;
+    int checkTau_ = 0;
     bool tapPress_ = false;                       // the press is applied in a tap mode (SearchOptions::tapPresses)
     int holdTicks_ = 0;                           // tap press: ticks between the press and its release; from this offset on the release moves along
     int strictReachLate_ = 0;                     // how far this input alone could move later (the reach of the strict model)

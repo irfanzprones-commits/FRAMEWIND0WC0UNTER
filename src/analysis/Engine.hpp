@@ -36,6 +36,10 @@ struct EngineOptions {
     // judged until the next click of the player instead of to the end of the level, so it reads what the click itself allows, not the tightest place far later in the level.
     // Off = the wave rule of 0.4.6 and 0.4.7 (every pass a real run to the end).
     bool waveLocal = false;
+    // v0.4.16 (THE DESYNC RULE in Search.hpp): the downstream survival check, in every mode. An offset whose click survives but whose later recorded ticks do not is counted
+    // and marked as a desync tick. It takes the place of waveLocal. Needs no mode; with a simulator that reports it, the release of a tap is skipped as a downstream input.
+    bool desyncRule = false;
+    int desyncRange = 3;             // 1 .. 12: how far the check may move the next input, either way
     // v0.4.7. The REPEAT phase runs both samples of every edge once more to catch a game that answers the same trial differently. The baseline gate already replays the unchanged
     // macro `baseline.replays` times and the canaries re-run it between inputs, so for a level WITHOUT random triggers a repeat of a trial only repeats what the engine does by
     // construction. With this on, `search.repeats` is set to 0 when the level has no random trigger (the result's options say repeats = 0, so nobody reads it as checked).

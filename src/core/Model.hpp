@@ -174,7 +174,8 @@ inline constexpr uint32_t Clamp = 1, Cluster = 2, Drift = 4, RandomPinned = 8, R
     RawUnresolved = 4096, // the raw (immediate-action) window could not be told from the buffered one: only the effective window is known
     LaterLimit = 8192,    // at least one end of a window is a death far later in the level (fw::kLaterLimitTicks): the window is reported as "at least" (N+), and
                           // is never FRAME-PERFECT, because the click itself did not end it
-    TapMode = 16384;      // the press was applied in a tap mode (cube, ufo, ball, spider, swing): it was measured alone, and its release was not measured at all
+    TapMode = 16384,      // the press was applied in a tap mode (cube, ufo, ball, spider, swing): it was measured alone, and its release was not measured at all
+    Desync = 32768;       // a window of the click counts desync ticks: the click survives there, the recording does not hold after it (fw::SampleFlag::Desync)
 }
 struct WindowResult {
     bool analysed = false;

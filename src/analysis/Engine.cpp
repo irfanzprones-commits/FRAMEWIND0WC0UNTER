@@ -28,7 +28,9 @@ OptionsSnapshot snapshotOf(const EngineOptions& o) {
     s.windowModel = int(o.search.model);
     s.tapRule = o.tapRule;
     s.waveRule = o.waveRule && o.search.model == WindowModel::Linked;   // the rule moves a LINKED partner: with the strict model there is nothing to move
-    s.waveLocal = s.waveRule && o.waveLocal;                            // the half tick is only left over by the wave rule
+    s.waveLocal = s.waveRule && o.waveLocal && !o.desyncRule;           // the half tick is only left over by the wave rule; the desync rule checks it in its own way
+    s.desyncRule = o.desyncRule;
+    s.desyncRange = o.desyncRule ? std::clamp(o.desyncRange, 1, 12) : 0;
     s.waveSize = s.waveRule;
     s.baselineReplays = std::max(2, o.baseline.replays);
     s.canaryEvery = o.canaryEvery;
@@ -43,6 +45,8 @@ Engine::Engine(ISimulator& sim, std::vector<InputEvent> inputs, EngineOptions op
     // an input that is replayed but not measured (the synthetic last release) is not a partner either: it would only drag the real click's late side into the end of the level
     for (uint32_t q : opt_.skipSeqs)
         if (std::find(opt_.search.noPartner.begin(), opt_.search.noPartner.end(), q) == opt_.search.noPartner.end()) opt_.search.noPartner.push_back(q);
+    opt_.search.desync = opt_.desyncRule;
+    opt_.search.desyncRange = std::clamp(opt_.desyncRange, 1, 12);
     store_.header = std::move(headerSeed);
     store_.inputs = inputs_;
     store_.header.options = snapshotOf(opt_);
@@ -173,7 +177,7 @@ void Engine::prepareSearch() {
             const std::vector<int> modes = modesOfInputs(inputs_, baseline_->route);
             for (size_t i = 0; i < inputs_.size(); i++)
                 if (isWaveMode(modes[i])) opt_.search.waveInputs.push_back(inputs_[i].seq);
-            opt_.search.waveLocal = opt_.waveLocal;
+            opt_.search.waveLocal = opt_.waveLocal && !opt_.desyncRule;
         }
     }
     // The tap rule: which inputs are applied in a tap mode (the route of the baseline says so). A release among them is not measured; a press among them is measured alone.
@@ -189,6 +193,12 @@ void Engine::prepareSearch() {
             }
             std::sort(store_.tapSeqs.begin(), store_.tapSeqs.end());
         }
+    }
+    // The desync rule looks past releases that do nothing, whether or not the tap rule is on
+    if (opt_.desyncRule && env_.reportsMode) {
+        const std::vector<int> modes = modesOfInputs(inputs_, baseline_->route);
+        for (size_t i = 0; i < inputs_.size(); i++)
+            if (inputs_[i].edge == Edge::Press && isTapMode(modes[i])) opt_.search.idlePresses.push_back(inputs_[i].seq);
     }
     for (size_t i = 0; i < inputs_.size(); i++) {
         if (!inRange(i) || opt_.skipSeqs.count(inputs_[i].seq)) continue;
@@ -501,6 +511,18 @@ void Engine::finalizeHeader() {
     store_.header.trials = trials_;
     store_.header.ticksSimulated = ticks_;
     store_.header.canaries = canaries_;
+    // the desync ticks in words, so that they are seen without opening an export
+    int ticks = 0, windows = 0;
+    std::string list;
+    for (const auto& w : store_.records) {
+        const int n = w.desyncTicks();
+        if (!n) continue;
+        ticks += n;
+        if (++windows <= 8) list += (list.empty() ? "" : ", ") + std::string("tick ") + std::to_string(w.tick) + ": " + std::to_string(n) + " of " + std::to_string(w.headlineTicks());
+    }
+    if (ticks)
+        store_.notes.push_back("Desync: " + std::to_string(ticks) + " counted tick(s) in " + std::to_string(windows) + " window(s) survive their own click and the next one, but the recording does not hold after them (" +
+                               list + (windows > 8 ? ", ..." : "") + ").");
 }
 
 Progress Engine::progress() const {

@@ -1,3 +1,12 @@
+# 0.4.16 - desync ticks: a tick whose click survives is counted although the later recorded ticks do not
+**Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
+- **Reported.** On "wave" the ring of the release at tick 620 shows 1; releasing at 619 also works, with the next press (671) one tick early.
+- **Cause (inferred from the code, not measured on the level).** The wave rule tries the press at 670 for a release at 619, but with a turn ratio that is not a simple number the run had to reach the END of the level, where the leftover height kills it. The "ring at 620 stays 1" expected by 0.4.15 was this.
+- **Desync rule (new, on by default, every mode).** An offset that fails the normal search is checked again: it counts when the run survives this click and the next one, with the next click where it was recorded or moved by up to 3 ticks ("Desync check: ticks the next click may move"). Such ticks are marked: DESYNC flag on the click, tick list in the note of the window, `desync_ticks` (last CSV column), "desync" samples and runs in the exports, and a line with the total in the result's warnings.
+- **What it does not say.** A desync tick does not mean the rest of the recording still works. A death after the input that follows the next one is not held against the click.
+- **Replaces the leftover half tick** while on. Windows can be wider than in 0.4.15. To tell clean from desync, every pass of a window of up to 24 ticks is now confirmed to the end of the level, so Analyze takes longer.
+- **File format.** Analysis section format 7. Older results still load.
+
 # 0.4.15 - wave rule includes the mini size; every run of a window is kept; grid test of chosen clicks
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game, also under ASan + UBSan; glue syntax check against stubs).
 - **Wave size (fix).** The recorded vertical speed does not include the mini size. *Measured* on "wave" (`_probe.txt`): the mini wave has yv 9.6 and moves 4.8 a tick. The wave rule compared recorded speeds only, so a pair of clicks with a size portal between them got the wrong partner offset. The rule now reads from the baseline how far the wave moves per unit of speed around each click, and applies a factor of two when there is one. *Inferred* (screenshot and death positions), not measured: on "wave" the release at tick 620 is normal and the press at 671 is mini, so its ratio should read about 0.414 instead of 0.828. *Expected*: the ring at 620 stays 1.

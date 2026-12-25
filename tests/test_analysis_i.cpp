@@ -314,7 +314,7 @@ TEST(format_6_keeps_the_runs_and_the_grid_and_older_layouts_leave_them_out) {
     auto g = miniGame(3);
     const auto r = measure(g, gridOptions({60, 100}, 2));
     const auto bytes = serializeResult(r);
-    CHECK_EQ(int(bytes[0]), 6);
+    CHECK_EQ(int(bytes[0]), 7);
     ResultStore back; std::string err;
     CHECK_MSG(parseResult(bytes.data(), bytes.size(), back, err), err);
     CHECK(sameStore(r, back) && newFieldsEqual(r, back) && back.header.options.waveSize);

@@ -39,6 +39,17 @@ size_t linkedPartner(const std::vector<InputEvent>& base, size_t index, const st
     }
     return kNoInput;
 }
+size_t nextActingInput(const std::vector<InputEvent>& base, size_t index, const std::vector<uint32_t>& idlePresses, const std::vector<uint32_t>& noPartner) {
+    auto listed = [](const std::vector<uint32_t>& v, uint32_t s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+    bool idleRelease = base[index].edge == Edge::Press && listed(idlePresses, base[index].seq);
+    for (size_t j = index + 1; j < base.size(); j++) {
+        if (base[j].player != base[index].player) continue;
+        if (listed(noPartner, base[j].seq)) return kNoInput;
+        if (base[j].edge == Edge::Release && idleRelease) { idleRelease = false; continue; }
+        return j;
+    }
+    return kNoInput;
+}
 std::vector<InputEvent> movedLinkedInputs(const std::vector<InputEvent>& base, size_t index, size_t partner, int tau, int partnerTau) {
     std::vector<InputEvent> v = base;
     v[index].tick += tau;
@@ -180,6 +191,15 @@ InputSearch::InputSearch(const BaselineRecord& base, const std::vector<InputEven
         for (size_t j = partner_ + 1; j < inputs_.size(); j++)
             if (inputs_[j].player == e.player) { partnerHiTick_ = inputs_[j].tick - 1; localHorizonTick_ = inputs_[j].tick; break; }
     }
+    if (opt_.desync) {
+        std::vector<uint32_t> idle = opt_.idlePresses;
+        idle.insert(idle.end(), opt_.tapPresses.begin(), opt_.tapPresses.end());
+        next_ = nextActingInput(inputs_, index_, idle, opt_.noPartner);
+        if (next_ != kNoInput) {
+            after_ = nextActingInput(inputs_, next_, idle);
+            nextIdleRelease_ = inputs_[next_].edge == Edge::Press && std::find(idle.begin(), idle.end(), inputs_[next_].seq) != idle.end();
+        }
+    }
     setupLimits();
     phase_ = (isPress_ && opt_.physics) ? Phase::Remove : Phase::Scan;
     // tau = 0 is the baseline itself: it was replayed to the end of the level, alive and on route, by the baseline gate
@@ -211,7 +231,7 @@ bool InputSearch::partnerFits(int tau, int partnerTau) const {
 // number. A query whose partner is within half a tick (both roundings of an odd offset at ratio 1/2, the nearer one of any other ratio) leaves a remainder that no whole tick
 // can pay back: with waveLocal on it is judged until the next input of the player, not to the end of the level (THE LEFTOVER HALF TICK in the header).
 bool InputSearch::residualLocal(const Query& q) const {
-    if (!opt_.waveLocal || localHorizonTick_ < 0 || q.remove || partner_ == kNoInput || tapPress_ || waveRatio_ == 1.0 || q.tau == 0) return false;
+    if (!opt_.waveLocal || opt_.desync || localHorizonTick_ < 0 || q.remove || partner_ == kNoInput || tapPress_ || waveRatio_ == 1.0 || q.tau == 0) return false;
     if (!moveWithPartner(q.tau)) return false;
     const double off = std::fabs(double(shiftOf(q)) - double(q.tau) * waveRatio_);
     return off > 1e-6 && off <= 0.5 + 1e-6;
@@ -271,11 +291,104 @@ Query InputSearch::chosenQuery(int tau, bool confirm, bool repeat) const {
     q.repeat = repeat;
     const auto it = chosen_.find(tau);
     if (it != chosen_.end()) q.partnerTau = it->second;
+    if (const auto d = desyncShift_.find(tau); d != desyncShift_.end()) { q.desync = true; q.nextShift = d->second; q.partnerTau = kPartnerSameAsTau; }
     return q;
+}
+
+// ---- the desync rule: the downstream survival check ----------------------------------------------------------------------------------------------
+int InputSearch::desyncHorizon() const { return after_ == kNoInput ? INT_MAX : inputs_[after_].tick; }
+
+std::optional<std::vector<InputEvent>> InputSearch::desyncInputs(int tau, int shift) const {
+    std::vector<InputEvent> v = inputs_;
+    v[index_].tick += tau;
+    if (tapPress_ && partner_ != kNoInput && tau >= holdTicks_) v[partner_].tick += tau;   // as in the normal trial: the release follows once the press would pass it
+    v[next_].tick += shift;
+    if (nextIdleRelease_) {
+        const size_t rel = pairedRelease(inputs_, next_);
+        if (rel != kNoInput && shift >= inputs_[rel].tick - inputs_[next_].tick) v[rel].tick += shift;
+    }
+    // the inputs of the player keep their order, and nothing that moved leaves the level
+    size_t prev = kNoInput;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (v[i].player != inputs_[index_].player) continue;
+        if (prev != kNoInput && v[i].tick - v[prev].tick < std::min(inputs_[i].tick - inputs_[prev].tick, 1)) return std::nullopt;
+        if (v[i].tick != inputs_[i].tick && (v[i].tick < 0 || v[i].tick > base_.endTick)) return std::nullopt;
+        prev = i;
+    }
+    std::stable_sort(v.begin(), v.end(), [](const InputEvent& a, const InputEvent& b) { return a.tick < b.tick; });
+    return v;
+}
+
+// Two runs of one offset differ only from the earlier of the two ticks of NEXT on: a death before both (and not past AFTER) happens in the other run as well.
+bool InputSearch::diesTheSame(int tau, int shift) const {
+    const auto it = failures_.find(tau);
+    if (it == failures_.end()) return false;
+    const int nt = inputs_[next_].tick;
+    for (const Failure& f : it->second) {
+        if (f.deathTick < 0 || f.deathTick > desyncHorizon()) continue;
+        if (f.shift == shift || (nt + f.shift > f.deathTick && nt + shift > f.deathTick)) return true;
+    }
+    return false;
+}
+
+void InputSearch::noteFailure(const Query& q, const Outcome& o) {
+    if (next_ == kNoInput || o.pass() || o.verdict == Verdict::Invalid) return;
+    const int shift = q.desync ? q.nextShift : (moveWithPartner(q.tau) && partner_ == next_ ? shiftOf(q) : 0);
+    failures_[q.tau].push_back({shift, o.verdict == Verdict::Death ? o.deathTick : -1});
+}
+
+std::optional<Query> InputSearch::nextDesyncQuery() {
+    while (checkPos_ < checkQueue_.size()) {
+        const int shift = checkQueue_[checkPos_++];
+        if (diesTheSame(checkTau_, shift) || !desyncInputs(checkTau_, shift)) continue;
+        Query q;
+        q.tau = checkTau_;
+        q.desync = true;
+        q.nextShift = shift;
+        return q;
+    }
+    return std::nullopt;
+}
+
+bool InputSearch::beginDesyncCheck(int tau) {
+    if (next_ == kNoInput || tau == 0) return false;
+    checkTau_ = tau;
+    checkPos_ = 0;
+    checkQueue_.clear();
+    auto add = [&](int s) { if (std::find(checkQueue_.begin(), checkQueue_.end(), s) == checkQueue_.end()) checkQueue_.push_back(s); };
+    // a move whose run already got past AFTER goes first: the check will confirm it (it still runs, because a death says nothing about the route)
+    if (const auto it = failures_.find(tau); it != failures_.end())
+        for (const Failure& f : it->second) if (f.deathTick > desyncHorizon()) add(f.shift);
+    if (partner_ == next_) for (int s : partnerChoices(tau)) add(s);
+    add(0);
+    add(tau);
+    for (int k = 1; k <= opt_.desyncRange; k++) { add(-k); add(k); }
+    const auto q = nextDesyncQuery();
+    if (!q) return false;
+    pending_ = *q;
+    return true;
+}
+
+void InputSearch::acceptDesync(const Query& q, const Outcome& o) {
+    SampleRec& s = samples_[q.tau];
+    s.verdict = Verdict::Pass;
+    s.proof = o.proof;
+    s.deathTick = -1;
+    s.routeIndex = -1;
+    s.flags |= SampleFlag::Desync;
+    s.partnerTau = q.nextShift == q.tau ? kPartnerAsTau : int16_t(q.nextShift);
+    screen_[q.tau] = o;
+    confirm_[q.tau] = o;
+    confirmed_.insert(q.tau);
+    demoted_.erase(q.tau);
+    killers_.erase(q.tau);
+    desyncShift_[q.tau] = q.nextShift;
+    pass_.add(q.tau);
 }
 
 std::vector<InputEvent> InputSearch::trialInputs(const Query& q) const {
     if (q.remove) return removedInputs(inputs_, index_);
+    if (q.desync) return *desyncInputs(q.tau, q.nextShift);        // only queries whose list is possible are made
     return moveWithPartner(q.tau) ? movedLinkedInputs(inputs_, index_, partner_, q.tau, shiftOf(q)) : movedInputs(inputs_, index_, q.tau);
 }
 
@@ -283,6 +396,12 @@ int InputSearch::lastChanged(int tau) const {
     return moveWithPartner(tau) ? lastChangedTickLinked(inputs_, index_, partner_, tau) : lastChangedTick(inputs_, index_, tau);
 }
 int InputSearch::lastChanged(const Query& q) const {
+    if (q.desync) {
+        int last = lastChangedTick(inputs_, index_, q.tau);
+        if (tapPress_ && partner_ != kNoInput && q.tau >= holdTicks_) last = std::max(last, lastChangedTick(inputs_, partner_, q.tau));
+        if (q.nextShift) last = std::max(last, lastChangedTick(inputs_, next_, q.nextShift));
+        return last;
+    }
     return moveWithPartner(q.tau) ? lastChangedTickLinked(inputs_, index_, partner_, q.tau, shiftOf(q)) : lastChangedTick(inputs_, index_, q.tau);
 }
 
@@ -331,7 +450,18 @@ void InputSearch::fillRequest(TrialRequest& rq, const Query& q, const std::vecto
     }
     const int last = lastChanged(q);
     if (isPress_ && opt_.physics) rq.physFrom = rq.physTo = tick_ + q.tau + 1;
-    if (residualLocal(q)) {
+    if (q.desync && after_ != kNoInput) {
+        rq.toCompletion = false;
+        const long long h = std::max<long long>((long long)desyncHorizon(), std::max<long long>((long long)last + 1, (long long)rq.physTo + 1));
+        rq.horizonTick = int(std::min<long long>(h, opt_.hardLimitTick));
+        rq.rejoinAfterTick = -1;
+        rq.baselineHashes = nullptr;
+    } else if (q.desync) {
+        rq.toCompletion = true;
+        rq.horizonTick = INT_MAX;
+        rq.rejoinAfterTick = -1;
+        rq.baselineHashes = nullptr;
+    } else if (residualLocal(q)) {
         // The run is the decision: follow it through its own click, the partner and the stretch up to the next click of the player, and no further (no early stop, no rejoin:
         // the state is never the baseline's again). It stays at least one tick past the last moved input and past the tick at which the press's physics is compared.
         rq.toCompletion = false;
@@ -353,7 +483,7 @@ void InputSearch::fillRequest(TrialRequest& rq, const Query& q, const std::vecto
         rq.baselineHashes = &base_.hashes;
     }
     rq.tag = "input " + std::to_string(index_) + " tau " + std::to_string(q.tau) + (q.partnerTau != kPartnerSameAsTau ? " partner " + std::to_string(q.partnerTau) : std::string()) +
-             (q.confirm ? " confirm" : q.repeat ? " repeat" : "");
+             (q.desync ? " desync check, next " + std::to_string(q.nextShift) : std::string()) + (q.confirm ? " confirm" : q.repeat ? " repeat" : "");
 }
 
 // ---- driving -----------------------------------------------------------------------------------------------------------------------------------
@@ -445,8 +575,9 @@ void InputSearch::feed(const Query& q, const Outcome& o) {
     pending_.reset();
     RunRec run;
     run.tau = q.tau;
-    if (moveWithPartner(q.tau)) run.partnerShift = shiftOf(q);
-    run.kind = q.repeat ? RunKind::Repeat : q.confirm ? RunKind::Confirm : RunKind::Search;
+    if (q.desync) run.partnerShift = q.nextShift;
+    else if (moveWithPartner(q.tau)) run.partnerShift = shiftOf(q);
+    run.kind = q.repeat ? RunKind::Repeat : q.desync ? RunKind::Desync : q.confirm ? RunKind::Confirm : RunKind::Search;
     run.verdict = o.verdict;
     run.proof = o.proof;
     if (o.verdict == Verdict::Death) run.deathTick = o.deathTick;
@@ -455,6 +586,16 @@ void InputSearch::feed(const Query& q, const Outcome& o) {
         const Outcome& before = q.confirm ? confirm_[q.tau] : screen_[q.tau];
         if (!before.sameAs(o)) unstable_ = true;
         samples_[q.tau].flags |= SampleFlag::Repeated;
+        return;
+    }
+    if (q.desync) {
+        if (o.pass()) acceptDesync(q, o);
+        else if (o.verdict == Verdict::Invalid) { unknown_ = true; if (unknownWhy_.empty()) unknownWhy_ = "a downstream survival check could not be judged: " + o.note; }
+        else {
+            noteFailure(q, o);
+            if (const auto again = nextDesyncQuery()) { pending_ = *again; return; }
+        }
+        if (phase_ == Phase::Extend) advanceExtension(q.tau, screen_[q.tau]);
         return;
     }
     if (q.confirm) {
@@ -470,21 +611,25 @@ void InputSearch::feed(const Query& q, const Outcome& o) {
             s.verdict = o.verdict; s.proof = PassProof::None; s.deathTick = o.deathTick; s.routeIndex = o.routeIndex;
             if (o.verdict == Verdict::Death && !o.killer.empty()) killers_[q.tau] = o.killer;
             s.flags |= SampleFlag::ScreenFalsePass;
+            noteFailure(q, o);
+            beginDesyncCheck(q.tau);       // the later ticks of the recording no longer work: does the click itself still survive?
         }
         return;
     }
     recordScreen(q, o);
+    noteFailure(q, o);
     // v0.4.8: a local run IS the decision (it was made with the horizon it will be judged by), so a pass needs no confirming run to the end of the level
     if (residualLocal(q) && o.pass()) { localTaus_.insert(q.tau); confirm_[q.tau] = o; confirmed_.insert(q.tau); }
     // the wave rule: the same offset again with the partner's next move, until one passes or none can differ
     if (const auto again = nextVariant(q, o)) { pending_ = *again; return; }
+    if (!o.pass() && o.verdict != Verdict::Invalid && beginDesyncCheck(q.tau)) return;
     if (phase_ == Phase::Extend) advanceExtension(q.tau, o);
 }
 
 std::optional<int> InputSearch::nextConfirm() const {
     std::set<int> cand;
     for (const auto& p : pass_.pieces()) {
-        const bool all = opt_.horizon == HorizonPolicy::Thorough || p.ticks() <= opt_.confirmSmall;
+        const bool all = opt_.horizon == HorizonPolicy::Thorough || p.ticks() <= opt_.confirmSmall || (next_ != kNoInput && p.ticks() <= kDesyncLabelTicks);
         if (all) for (int t = p.lo; t <= p.hi; t++) cand.insert(t);
         else { cand.insert(p.lo); cand.insert(p.hi); }
     }
@@ -610,6 +755,12 @@ WindowRecord InputSearch::record(const char* cutOffReason) const {
             w.toCompletion = false;
             w.screenHorizon = std::max(0, localHorizonTick_ - inputs_[partner_].tick);
         }
+    for (const auto& p : pass_.pieces())
+        if (desyncShift_.count(p.lo) || desyncShift_.count(p.hi)) {
+            w.toCompletion = false;
+            if (after_ != kNoInput) w.screenHorizon = std::max(0, desyncHorizon() - inputs_[next_].tick);
+        }
+    if (!desyncShift_.empty()) w.desyncNextTick = inputs_[next_].tick;
     for (const auto& [t, s] : samples_) w.samples.push_back(s);
     w.runs = runs_;
     int lo = 0, hi = 0;
@@ -630,6 +781,15 @@ WindowRecord InputSearch::record(const char* cutOffReason) const {
                                     std::to_string(localHorizonTick_) + "), not to the end of the level";
             w.note = w.note.empty() ? why : w.note + "; " + why;
         }
+    }
+    if (!desyncShift_.empty()) {
+        std::string ts;
+        for (const auto& [t, shift] : desyncShift_) {
+            const int nt = inputs_[next_].tick;
+            ts += (ts.empty() ? "" : ", ") + std::to_string(tick_ + t) + (shift ? " (next click " + std::to_string(nt) + " -> " + std::to_string(nt + shift) + ")" : " (next click as recorded)");
+        }
+        const std::string why = "desync ticks, counted: " + ts + "; each survives this click and the next one, but the recording does not hold after it";
+        w.note = w.note.empty() ? why : w.note + "; " + why;
     }
     if (bufferedOrigin_ > 0) {
         const std::string why = "the press waits " + std::to_string(bufferedOrigin_) + " ticks in the buffer (it acts at tick " + std::to_string(tick_ + bufferedOrigin_) +

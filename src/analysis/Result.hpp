@@ -21,7 +21,7 @@ enum class RawBasis : uint8_t {
 };
 const char* rawBasisName(RawBasis b);
 
-namespace SampleFlag { inline constexpr uint8_t Confirmed = 1, ScreenFalsePass = 2, Repeated = 4; }
+namespace SampleFlag { inline constexpr uint8_t Confirmed = 1, ScreenFalsePass = 2, Repeated = 4, Desync = 8; }   // Desync: passes the downstream survival check only (Search.hpp)
 // v0.4.6: `SampleRec::partnerTau` when the partner moved by the same offset as the click itself (every sample of every older result, and every sample of a click
 // that the wave rule does not touch).
 inline constexpr int16_t kPartnerAsTau = INT16_MIN;
@@ -39,7 +39,7 @@ struct SampleRec {                // one tested offset
 
 // v0.4.15: EVERY run that was made for a window, in the order it was made. A sample keeps only the run that decided its offset; with the wave rule one offset can be tried with
 // several partner moves, and what the others did is here.
-enum class RunKind : uint8_t { Search = 0, Confirm = 1, Repeat = 2 };
+enum class RunKind : uint8_t { Search = 0, Confirm = 1, Repeat = 2, Desync = 3 };
 const char* runKindName(RunKind k);
 inline constexpr int32_t kPartnerStayed = INT32_MIN;   // RunRec::partnerShift when no partner moved in that run
 struct RunRec {
@@ -109,6 +109,7 @@ struct WindowRecord {
     uint32_t screenFalsePasses = 0;   // offsets that screening called a pass and the run to the end of the level did not
     bool linked = false;          // the next input of the same player moved along with this one (WindowModel::Linked and the input had a partner); false: it moved alone
     int32_t partnerTick = -1;     // the recorded tick of that partner (-1 = none)
+    int32_t desyncNextTick = -1;  // v0.4.16: the recorded tick of the input that the downstream survival check moves; -1 = the window has no desync tick
     std::string note;             // short reason for Unknown / Unstable / Dead
     std::vector<SampleRec> samples;
     std::vector<RunRec> runs;     // v0.4.15: every run made for this window (empty in results of earlier versions)
@@ -120,6 +121,7 @@ struct WindowRecord {
     bool rawResolved() const { return rawBasis == RawBasis::NotApplicable || rawBasis == RawBasis::Counterfactual; }
     int headlineTicks() const;    // 0 when nothing can be claimed (Unknown / Unstable / Dead / raw unresolved)
     int effectiveTicks() const;
+    int desyncTicks() const;      // how many of the headlineTicks() are desync ticks
     bool headlineAtLeast() const { return status == Status::AtLeast; }
     // What ended the window on each side. blockerAt(): the sample at one offset. headlineBlockers(): the first offsets outside the HEADLINE window (the raw primary
     // piece, or the effective one when the raw window could not be resolved); nothing tested = `tested` false.
@@ -136,6 +138,8 @@ struct OptionsSnapshot {          // every setting that can change a result
     bool waveRule = false;        // the wave rule was asked for (see Search.hpp): in the wave the partner click moves by what keeps the height. Files of format 1 to 3 were made without it.
     bool waveLocal = false;       // the leftover half tick of the wave rule was judged until the next click (v0.4.8, Search.hpp). Files of format 1 to 4 were made without it.
     bool waveSize = false;        // the wave rule includes the wave's size (mini) in the ratio of two turns (v0.4.15). Files of format 1 to 5 were made without it.
+    bool desyncRule = false;      // the desync rule (v0.4.16, Search.hpp). Files of format 1 to 6 were made without it.
+    int desyncRange = 0;          // how far the downstream survival check moved the next input; 0 with the rule off
     int baselineReplays = 2, canaryEvery = 40;
     bool pruneDead = true, requireRealPlayback = false;
     uint64_t maxTrials = 0;
