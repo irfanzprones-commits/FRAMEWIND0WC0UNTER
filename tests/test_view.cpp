@@ -311,6 +311,24 @@ TEST(view_never_counts_what_is_not_a_measurement) {
         CHECK((m.file.analysis->clicks[0].flags & ClickFlag::NotAnalysed) && !(m.file.analysis->clicks[1].flags & ClickFlag::NotAnalysed) && (m.file.analysis->clicks[2].flags & ClickFlag::NotAnalysed));
     }
 }
+// v0.4.14 (save point): the run stops between a press and its release (no record for it) or in the middle of the release (an Unknown record). The press is finished: its ring keeps the number.
+TEST(view_a_finished_press_keeps_its_number_when_its_release_is_not_measured) {
+    for (bool cutOffRecord : {false, true}) {
+        toy::Game g; g.lvl = threeSpikes();
+        auto m = measure(g, threeJumps(), 450);
+        auto res = m.res;
+        res.complete = false;
+        res.records.resize(cutOffRecord ? 4 : 3);                          // inputs 0..2 finished
+        if (cutOffRecord) res.records[3].status = fw::Status::Unknown;     // input 3, the release of the second click, was cut off
+        m.file.analysis = makeLegacyView(res, m.actions, ViewOptions{});
+        const auto plan = buildReplayPlan(m.file);
+        CHECK(plan.numbers && plan.rings.size() == 6);
+        CHECK(plan.rings[0].known);
+        CHECK(plan.rings[2].known);                                        // the finished press of the half measured click
+        CHECK(!plan.rings[3].known && !plan.rings[4].known && !plan.rings[5].known);
+        CHECK_EQ(m.file.analysis->counters.b7_10, 2);                      // the two finished presses (these releases are not counted windows)
+    }
+}
 TEST(view_treats_a_synthetic_last_release_as_the_run_ending_while_holding) {
     toy::Game g; g.lvl = th::spikeLevel();
     auto in = std::vector<fw::InputEvent>{th::press(142, 0), th::release(150, 1)};

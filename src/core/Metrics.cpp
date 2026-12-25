@@ -50,8 +50,10 @@ ReplayPlan buildReplayPlan(const GdfwrFile& f) {
         if (it != byClick.end()) {
             const ClickResult& c = *it->second;
             const WindowResult& w = (a % 2 == 0) ? c.in : c.out;
+            // v0.4.14: NotAnalysed is a flag of the whole CLICK (one of its two windows has no result). It is not tested here: `!w.analysed` says it for this edge alone, so a
+            // finished press keeps its number when a save point stopped the analysis before (or during) its release.
             // not a number to show: unreliable / random / unstable / not analysed / raw window unresolved, or no measurement at all
-            bool bad = (c.flags & (ClickFlag::Unreliable | ClickFlag::Random | ClickFlag::NotAnalysed | ClickFlag::Unstable | ClickFlag::RawUnresolved)) || !w.analysed || w.na;
+            bool bad = (c.flags & (ClickFlag::Unreliable | ClickFlag::Random | ClickFlag::Unstable | ClickFlag::RawUnresolved)) || !w.analysed || w.na;
             if (c.flags & ClickFlag::Dead) { r.insensitive = true; bad = true; }   // measured: removing this click changes nothing (not a window to count)
             else if (w.notMeasured) r.insensitive = true;                          // the release of a tap: not measured, so not shown, not heard, not counted
             else if (!bad && w.releaseInsensitive) r.insensitive = true;   // measured: this release never mattered (not a window to count)

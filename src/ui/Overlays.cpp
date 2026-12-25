@@ -379,7 +379,8 @@ void ProgressPopup::onSavePoint(CCObject*) {
     if (m_finished || !m_h.savePoint) return;
     if (m_h.canSavePoint && !m_h.canSavePoint()) return;   // nothing is measured yet: there is nothing to keep (the button is grey)
     m_h.savePoint();
-    this->finish();
+    // v0.4.14: NOT finish() here. savePoint() only asks the job to stop; the job writes the finished windows into the file in its next pump(). finish() handed the file over
+    // before that pump, so nothing was saved and every ring stayed "?". tick() pumps once more and finishes when the job says it is done.
 }
 void ProgressPopup::tick(float dt) {
     if (m_finished) return;

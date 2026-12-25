@@ -1,3 +1,11 @@
+# 0.4.14 - Save point saved nothing: after it every ring showed "?"
+**Not run in Geometry Dash** (Geode-free suite and glue syntax check).
+- **Cause.** `ProgressPopup::onSavePoint` asked the job to stop and closed the window in the same call. The job writes the finished windows into the file in its next `pump()`, which never came, so the file was handed back without them.
+- **Fix.** The window stays for one more frame: that `pump()` writes the finished windows, then the result is shown and saved (a file with a name) as described in 0.4.8.
+- **Second fix.** When the stop fell between a press and its release, the finished press showed "?" too. Each ring now depends on its own window, and the result screen counts it.
+- **Not changed.** Cancel still does not keep the windows of the run it cancels.
+- **Results.** Windows lost to a 0.4.13 Save point cannot be recovered. Run Analyze again.
+
 # 0.4.13 - "Wave challenge 11": the silent replay's cube was turned by real screen frames between two slices of the analysis, and not at all in display frames
 **Not run in Geometry Dash** (Geode-free suite passes: core 4962 checks, view 500, analysis 80,476, adapter against a fake game 772, glue syntax check; the adapter suite also under ASan + UBSan).
 - **What the files of 2026-12-25 (0115) show.**

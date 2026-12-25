@@ -36,7 +36,7 @@ Counters countWindows(const AnalysisData& a) {
     Counters k;
     auto add = [&](const ClickResult& c, const WindowResult& w) {
         if (w.notMeasured) return;                               // the release of a tap was not measured: it is not a window, not even a dead or an unreliable one
-        if (c.flags & (ClickFlag::NotAnalysed | ClickFlag::RawUnresolved)) { k.notAnalysed++; return; }   // an unresolved raw window is not a number to count
+        if ((c.flags & ClickFlag::RawUnresolved) || ((c.flags & ClickFlag::NotAnalysed) && !w.analysed)) { k.notAnalysed++; return; }   // v0.4.14: a finished edge is counted although the other edge of its click is not measured   // an unresolved raw window is not a number to count
         if (c.flags & (ClickFlag::Unreliable | ClickFlag::Unstable)) { k.unreliable++; return; }
         if (c.flags & ClickFlag::Dead) { k.dead++; return; }
         if (!w.analysed || w.na) return;

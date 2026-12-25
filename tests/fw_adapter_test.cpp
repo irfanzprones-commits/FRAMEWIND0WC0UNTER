@@ -1567,6 +1567,39 @@ static void testTheJobTriesDisplayFramesWhenTheFirstTryDiesAndSaysSoWhenBothWays
     std::filesystem::remove_all(dir);
 }
 
+// v0.4.14: Save point. savePoint() only asks the job to stop; the finished windows reach the file in the pump() after it. (0.4.8 to 0.4.13 took the file without that pump.)
+static void testASavePointKeepsTheFinishedWindowsAfterOneMorePump() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_save_point_test");
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    const auto file = jobFile(1100);
+    FakeGame game;
+    S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+    G::FwSettings st = G::readFwSettings();
+    st.minSliceMs = 0.0;
+    st.tracePlayback = false;
+    st.engine.baseline.requireRealPlayback = false;
+    {
+        G::FwAnalysisJob job(&game, file, st);
+        for (int i = 0; i < 100000 && job.windowsMeasured() == 0 && !job.pump(0.0); i++) {}
+        const int measured = job.windowsMeasured();
+        CHECK(measured > 0 && !job.finished());
+        job.savePoint();
+        CHECK(!job.finished());                       // nothing is in the file yet
+        CHECK(job.pump(0.0));                         // ... one pump is enough
+        CHECK(job.finished() && job.stoppedEarly() && !job.nothingMeasured());
+        const auto saved = job.takeFile();
+        CHECK(saved.fw && saved.analysis && saved.analysis->incomplete);
+        int known = 0;
+        if (saved.analysis) for (auto const& r : buildReplayPlan(saved).rings) if (r.known) known++;
+        CHECK(known > 0);
+    }
+    S.sim.end();
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
 // Both ways of the job fail against a real playback that finished the level, so the probe lays the macro in every set-up next to it, tick by tick. In this game only a rebuilt active-object list (from tick
 // 150 on the player is higher without one) follows the real playback; the probe finds that, saves it for the level, and the next analysis of the macro uses it.
 static void testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt() {
@@ -1978,6 +2011,7 @@ int main() {
     testTheJobTriesDisplayFramesWhenTheFirstTryDiesAndSaysSoWhenBothWaysFail();
     testTheProbeComparesWithTheRealPlaybackThatFinishedTheLevelAndAdoptsTheSetUpThatEqualsIt();
     testTheRealRecorderTakesASecondWindowAroundOneTick();
+    testASavePointKeepsTheFinishedWindowsAfterOneMorePump();
     testTheAntiCheatCheckIsMarkedAsPassedAndNoHazardStaysHidden();
     testTheAntiCheatKnobIsReadFromTheSettingAndNamedInTheSetUp();
     testForeignButtonChangesAreDroppedWhileTheGameIsOurs();
