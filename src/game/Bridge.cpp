@@ -796,6 +796,25 @@ void restartForSim(PlayLayer* pl) {
     if (S.cfg.preAdvance > 0) advanceManager(kStep * double(S.cfg.preAdvance));   // v0.4.12: manager time that was already gone when the real playback's first step ran
 }
 
+// v0.4.17. [BINDING] PlayLayer::m_checkpointArray, PlayLayer::resetLevel (in Practice Mode it loads the last checkpoint of that array).
+bool loadSnapshotForSim(PlayLayer* pl, CheckpointObject* cp, int tick) {
+    if (!pl || !cp || !pl->m_isPracticeMode || !pl->m_checkpointArray) return false;
+    auto& S = State::get();
+    restartForSim(pl);   // whatever the last trial left behind goes first, exactly as before any other run
+    const AttemptCounters before = readAttempts(pl);
+    pl->m_checkpointArray->addObject(cp);
+    pl->resetLevel();
+    pl->m_checkpointArray->removeAllObjects();
+    writeAttempts(pl, before);
+    clearEndFlags(pl);
+    clearQueuedButtons(pl);
+    S.sim.clear();
+    if (S.stepKick) kickStart(pl);
+    syncHold(pl, Hold{0, 0});   // the snapshot ticks are chosen where nothing is held (analysis/PracticeStart.hpp)
+    if (S.cfg.verifyAnticheat) markDamageVerified(pl);   // a run from 0% has passed this check long before this tick
+    return tickOf(pl) == tick;
+}
+
 // v0.3.7: Practice Mode during the silent replay: on only when the level was in Practice Mode when the analysis began AND the set-up does not ask for it off.
 void applySilentPractice(PlayLayer* pl) {
     if (!pl) return;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 
 #include "core/FileIO.hpp"   // writeResultFiles
@@ -60,7 +61,44 @@ FwSettings readFwSettings() {
     return s;
 }
 
+// v0.4.17 [BINDING] PlayLayer::m_checkpointArray, CheckpointObject::m_gameState / m_player1Checkpoint->m_position
+PracticeStart readPracticeStart(PlayLayer* pl) {
+    PracticeStart p;
+    p.wanted = Mod::get()->getSettingValue<bool>("use-practice-mode");
+    if (!p.wanted || !pl) return p;
+    if (!pl->m_isPracticeMode) { p.why = "Practice Mode is off"; return p; }
+    auto* list = pl->m_checkpointArray;
+    if (!list || list->count() == 0) { p.why = "no checkpoint is placed"; return p; }
+    auto* cp = static_cast<CheckpointObject*>(list->lastObject());
+    p.tick = int(std::llround(cp->m_gameState.m_levelTime * double(gdfwr::kTps)));
+    if (cp->m_player1Checkpoint) p.x = cp->m_player1Checkpoint->m_position.x;
+    if (p.tick < gdfwr::fw::kPracticeMinTick) { p.why = "the latest checkpoint is in the first second of the level"; return p; }
+    p.active = true;
+    return p;
+}
+
+void CheckpointShelf::take(PlayLayer* pl) {
+    if (m_theirs || !pl || !pl->m_checkpointArray) return;
+    auto* own = cocos2d::CCArray::create();
+    own->retain();
+    m_pl = pl;
+    m_theirs = pl->m_checkpointArray;   // the layer's reference to it is now ours
+    pl->m_checkpointArray = own;
+}
+void CheckpointShelf::putBack() {
+    if (!m_theirs) return;
+    if (PlayLayer::get() == m_pl) {
+        m_pl->m_checkpointArray->release();
+        m_pl->m_checkpointArray = m_theirs;
+    } else {
+        m_theirs->release();   // the level is gone, and it released the list that stood in for this one
+    }
+    m_theirs = nullptr;
+}
+
 FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings) : m_pl(pl), m_file(std::move(file)), m_set(std::move(settings)) {
+    m_practice = readPracticeStart(pl);               // v0.4.17: before anything touches the checkpoints
+    if (m_practice.active) m_shelf.take(pl);
     m_lock = std::make_unique<GameLock>(pl);          // also closes the pause menu: a paused game does not run
     if (m_set.hideWorld) hideWorld();
     m_sim = std::make_unique<RealEngineSimulator>(pl);
@@ -75,6 +113,18 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
         int last = -1;
         for (size_t i = 0; i < m_actions.size(); i++) if ((m_actions[i].player & 1) == p) last = int(i);
         if (last >= 0 && !m_actions[size_t(last)].press && m_actions[size_t(last)].synthetic) opt.skipSeqs.insert(m_actions[size_t(last)].seq);
+    }
+    // v0.4.17 (Use Practice Mode): only the clicks from the checkpoint on are measured, and the runs may start there (analysis/PracticeStart.hpp)
+    if (m_practice.active) {
+        size_t first = gdfwr::fw::firstInputAtOrAfter(inputs, m_practice.tick);
+        while (first < inputs.size() && opt.skipSeqs.count(inputs[first].seq)) first++;
+        if (first >= inputs.size()) {
+            m_practice.active = false;
+            m_practice.why = "the macro has no click after the checkpoint";
+        } else {
+            opt.firstInput = int(first);
+            m_captureTicks = gdfwr::fw::practiceCaptureTicks(inputs, m_practice.tick, opt.search.scanRange + 2);
+        }
     }
     // what is known about the original run: the tick at which the recorded run completed the level (a bound), and - the strongest evidence - the real playback
     if (m_file.header.origin == gdfwr::Origin::Recorded && m_file.level.endTick > 0) opt.baseline.recordedEndTick = m_file.level.endTick;
@@ -107,7 +157,14 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
 }
 
 std::unique_ptr<gdfwr::fw::Engine> FwAnalysisJob::makeEngine() {
-    auto e = std::make_unique<gdfwr::fw::Engine>(*m_sim, m_inputs, m_opt, m_header);
+    m_engine.reset();   // it may refer to the simulator that is replaced below
+    gdfwr::fw::ISimulator* sim = m_sim.get();
+    if (m_practice.active) {
+        m_tier = std::make_unique<gdfwr::fw::CheckpointSimulator>(*m_sim, m_captureTicks);
+        sim = m_tier.get();
+    }
+    auto e = std::make_unique<gdfwr::fw::Engine>(*sim, m_inputs, m_opt, m_header);
+    if (m_practice.active && m_file.fw) e->keepOutsideRange(*m_file.fw);   // the windows before the checkpoint stay, where they are of the same measurement
     // v0.4.8 (save point): an earlier run of this macro that was stopped (Save point, Cancel, a budget) is where this one starts. The engine takes over the windows it finished
     // when the measurement is the same (same inputs, same baseline, same options) and measures everything else again; a complete result is never continued, it is replaced.
     if (m_file.fw && !m_file.fw->complete) {
@@ -208,12 +265,35 @@ void FwAnalysisJob::savePoint() {
     this->cancel();
 }
 
-int FwAnalysisJob::windowsMeasured() const {
+int FwAnalysisJob::windowsMeasured() const { return measuredInRange(); }
+
+int FwAnalysisJob::measuredInRange() const {
     int n = 0;
     if (m_engine)
         for (auto const& r : m_engine->result().records)
-            if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast) n++;
+            if (int(r.input) >= m_opt.firstInput && (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast)) n++;
     return n;
+}
+
+std::string FwAnalysisJob::practiceNotice() const {
+    if (!m_practice.wanted) return {};
+    if (!m_practice.active) return "Use Practice Mode: " + m_practice.why + ", so this analysis starts at 0%.";
+    return "Use Practice Mode: measuring the clicks from your checkpoint (tick " + std::to_string(m_practice.tick) + ") on.";
+}
+
+std::vector<std::string> FwAnalysisJob::practiceLines(int endTick) const {
+    std::vector<std::string> out;
+    if (!m_practice.wanted) return out;
+    if (!m_practice.active) { out.push_back("Use Practice Mode was on, but " + m_practice.why + ": analyzed from 0%."); return out; }
+    char b[240];
+    std::snprintf(b, sizeof b, "Practice start: the checkpoint is at tick %d (%.1f%% of the run). Clicks before it were not measured by this run.", m_practice.tick,
+                  endTick > 0 ? 100.0 * double(m_practice.tick) / double(endTick) : 0.0);
+    out.push_back(b);
+    if (m_tier && m_tier->active())
+        out.push_back("Trials started from tick " + std::to_string(m_tier->startTick()) + ", after a run from there was checked tick for tick against the run from 0%.");
+    else if (m_tier && !m_tier->whyOff().empty())
+        out.push_back(std::string(m_tier->everUsed() ? "Trials went back to starting at 0% partway: " : "Every trial still started at 0% (no time saved on the earlier part): ") + m_tier->whyOff() + ".");
+    return out;
 }
 
 float FwAnalysisJob::progress() const {
@@ -234,6 +314,7 @@ std::string FwAnalysisJob::statusText() const {
     char b[200];
     std::snprintf(b, sizeof b, "\n%llu runs of the game, %.1f million ticks simulated", (unsigned long long)p.trials, double(p.ticksSimulated) / 1e6);
     std::string t = p.text + b;
+    if (m_tier && m_tier->active()) t += "\nruns start at tick " + std::to_string(m_tier->startTick()) + " (your checkpoint)";
     if (p.phase == gdfwr::fw::Phase::Search) {
         auto const& r = m_engine->result();
         std::snprintf(b, sizeof b, "\nexact %d   at least %d   dead %d   unknown %d   unstable %d", r.count(gdfwr::fw::Status::Exact), r.count(gdfwr::fw::Status::AtLeast),
@@ -304,7 +385,8 @@ void FwAnalysisJob::finalize() {
     if (!res.complete) {
         int measured = 0;   // windows that say something (a stopped run that measured nothing must not replace the result the file already has)
         for (auto const& r : res.records)
-            if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast || r.status == gdfwr::fw::Status::Dead) measured++;
+            if (int(r.input) >= m_opt.firstInput &&
+                (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast || r.status == gdfwr::fw::Status::Dead)) measured++;
         if (measured == 0) {
             m_nothing = true;
             m_message = res.abortMessage + " No window was finished, so nothing was changed.";
@@ -323,6 +405,8 @@ void FwAnalysisJob::finalize() {
         m_stoppedEarly = true;
         m_message = "Save point: every window is measured; the grid test was stopped: " + res.grid.note + ". Press Analyze again to run it (the windows are measured again first).";
     }
+    if (m_tier && m_tier->everUsed() && m_code == "DESYNC_DURING_ANALYSIS")
+        m_message += " This analysis started runs from your checkpoint: turn \"Use Practice Mode\" off and analyze again.";
     buildFile();
 }
 
@@ -394,6 +478,12 @@ void FwAnalysisJob::buildFile() {
     gdfwr::fw::ResultStore store = res;
     store.header.macroHash = m_macroHash;
     store.stale = false;
+    const std::vector<std::string> practice = practiceLines(base.endTick);   // v0.4.17
+    for (auto const& l : practice) store.notes.push_back(l);
+    if (m_practice.active && m_practice.x > 0.f && size_t(m_practice.tick) < base.samples.size() && std::fabs(base.samples[size_t(m_practice.tick)].x1 - m_practice.x) > 60.f)
+        store.notes.push_back("Your checkpoint was not on the macro's path: at its tick the checkpoint is at x " + std::to_string(int(m_practice.x)) + " and the macro at x " +
+                              std::to_string(int(base.samples[size_t(m_practice.tick)].x1)) + ".");
+    if (m_tier && m_tier->everUsed()) store.header.snapshotTier = "practice-checkpoint";
     m_file.fw = std::move(store);
     // its per-click view
     gdfwr::ViewOptions vo;
@@ -451,6 +541,10 @@ void FwAnalysisJob::buildFile() {
                   double(res.header.ticksSimulated) / 1e6, res.header.canaries);
     m_proof.push_back(b);
     m_proof.push_back("Set-up: " + res.header.setup + ".");
+    for (auto const& l : practice) {
+        m_proof.push_back(l);
+        log::info("GDFWR-PRACTICE {}", l);
+    }
     if (!m_probe.lines.empty()) {   // v0.4.4: the silent replay next to the real game's last playback (the same lines are in the probe file)
         m_proof.push_back("Probe (silent replay against the real game):");
         for (auto const& l : m_probe.lines) m_proof.push_back("  " + l);

@@ -3,10 +3,13 @@
 // trial is judged (death / route / rejoin / horizon) is src/analysis/Judge.hpp, so it can be tested without a game.
 //
 // What this adapter does NOT do, on purpose (docs/ANALYSIS_STATUS.md):
-//  - no snapshot / checkpoint tier: every trial starts from the level start (tier L0, the reference). A faster tier has to be PROVEN equal to this one first.
+//  - no snapshot / checkpoint tier of its own accord: a run starts from the level start (tier L0, the reference) unless the request asks for a snapshot
+//    (TrialRequest::startTick, v0.4.17 Use Practice Mode). Proving such a run equal to tier L0 before it is believed is analysis/PracticeStart.hpp's job.
 //  - no fake or estimated verdict of any kind: a trial that cannot be run exactly (a step that was not one 1/240 s physics step) is reported INVALID.
 //  - no hooks that are not already in the mod: the route signature sees the player-state transitions only (see EnvironmentInfo::routeCoverage).
 #pragma once
+#include <map>
+
 #include "Bridge.hpp"
 #include "Jobs.hpp"
 #include "analysis/Simulator.hpp"
@@ -58,7 +61,8 @@ private:
         size_t shapeIdx = 0;             // the next group of State::frameShape
         RouteSnapshot lastPost;          // the route snapshot after the last tick that was read
     };
-    void startRun(gdfwr::fw::TrialRequest const& rq);
+    bool startRun(gdfwr::fw::TrialRequest const& rq);   // false = the snapshot the request starts from could not be loaded
+    bool canSnapshot() const;
     gdfwr::fw::TrialReport finish(gdfwr::fw::TrialRequest const& rq);
     void noteRoute(int tick, RouteSnapshot const& cur);
     void applyGameClock();   // v0.4.13
@@ -75,6 +79,7 @@ private:
     SilentRunFacts m_facts;
     bool m_wantFrames = false;   // v0.4.9
     bool m_gameClock = false;    // v0.4.13
+    std::map<int, geode::Ref<CheckpointObject>> m_snaps;   // v0.4.17: by the tick at whose start they were made
 };
 
 }  // namespace gdfwr::game

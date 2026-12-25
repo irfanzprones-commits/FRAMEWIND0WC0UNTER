@@ -98,6 +98,11 @@ StepProbe calibrateStepper(PlayLayer* pl);
 // v0.4.6: it does NOT count as an attempt (see resetLevelNoAttempt).
 void restartForSim(PlayLayer* pl);
 
+// v0.4.17 (Use Practice Mode): restart for a simulation run from a snapshot (a CheckpointObject made in an earlier silent run at the start of `tick`): a full
+// restart as in restartForSim, then the game's own Practice Mode reset loads the snapshot. The level must be in Practice Mode. m_checkpointArray must be the
+// analysis's own empty one (the person's is set aside, see FwJob.hpp CheckpointShelf); it is empty again afterwards. false = the game is not at `tick` now.
+bool loadSnapshotForSim(PlayLayer* pl, CheckpointObject* cp, int tick);
+
 // v0.4.6: THE ATTEMPT COUNTERS. The game counts an attempt for every restart of the level. The silent replay restarts the level once per trial (restartForSim) and an
 // analysis ends with one more restart (GameLock::release), so an Analyze of 300 trials added 300 attempts: the "Attempt N" of the level and the total that is saved.
 // [BINDING, optional] PlayLayer::m_attempts and GJGameLevel::m_attempts. An SDK without them (or with a type that cannot be read / written) compiles to "nothing to keep".

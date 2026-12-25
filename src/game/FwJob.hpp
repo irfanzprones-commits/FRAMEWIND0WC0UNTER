@@ -8,6 +8,7 @@
 #include "Jobs.hpp"
 #include "Probe.hpp"
 #include "analysis/Engine.hpp"
+#include "analysis/PracticeStart.hpp"
 #include "core/FwView.hpp"
 #include "core/Original.hpp"
 
@@ -25,6 +26,31 @@ struct FwSettings {
     bool acceptTransient = true;        // v0.4.5, setting "fw-accept-transient": short settling differences between the silent replay and the real playback do not refuse the measurement
 };
 FwSettings readFwSettings();
+
+// v0.4.17, setting "use-practice-mode": where this analysis starts. Read from the game BEFORE the analysis takes it over.
+struct PracticeStart {
+    bool wanted = false;      // the setting is on
+    bool active = false;      // ... and there is a checkpoint to start from
+    int tick = -1;            // the tick of the latest checkpoint
+    float x = 0.f;            // and where player 1 was then (0 = not readable)
+    std::string why;          // wanted && !active: why the analysis starts at 0%
+};
+PracticeStart readPracticeStart(PlayLayer* pl);
+
+// v0.4.17: the person's checkpoints are set aside while the analysis runs. Every trial of the silent replay clears the game's list of checkpoints
+// (removeAllCheckpoints, a restart from the start); it works on a list of its own, and theirs is put back untouched afterwards.
+class CheckpointShelf {
+public:
+    CheckpointShelf() = default;
+    CheckpointShelf(CheckpointShelf const&) = delete;
+    CheckpointShelf& operator=(CheckpointShelf const&) = delete;
+    ~CheckpointShelf() { putBack(); }
+    void take(PlayLayer* pl);
+    void putBack();           // safe to call any number of times
+private:
+    PlayLayer* m_pl = nullptr;
+    cocos2d::CCArray* m_theirs = nullptr;
+};
 
 class FwAnalysisJob {
 public:
@@ -60,11 +86,15 @@ public:
 
     gdfwr::GdfwrFile takeFile() { return std::move(m_file); }   // valid when !nothingMeasured()
     gdfwr::GdfwrFile const& fileRef() const { return m_file; }
-    void releaseGame(bool resetLevel) { showWorld(); if (m_lock) m_lock->release(resetLevel); }
+    void releaseGame(bool resetLevel) { showWorld(); if (m_lock) m_lock->release(resetLevel); m_shelf.putBack(); }
+    // v0.4.17: one line for the start of the analysis ("" = Use Practice Mode is off)
+    std::string practiceNotice() const;
 
 private:
     void finalize();
     void buildFile();
+    std::vector<std::string> practiceLines(int endTick) const;   // v0.4.17: what "Use Practice Mode" did, in words
+    int measuredInRange() const;                                 // v0.4.17: finished windows of the section this run measures
     void explainRefusal(gdfwr::fw::BaselineFailure const& f);
     void runProbeStep();   // v0.4.4
     std::unique_ptr<gdfwr::fw::Engine> makeEngine();   // v0.4.9: the engine of this job (also the second one, when the baseline is tried again in display frames)
@@ -76,8 +106,12 @@ private:
     PlayLayer* m_pl;
     gdfwr::GdfwrFile m_file;
     FwSettings m_set;
-    std::unique_ptr<GameLock> m_lock;                 // first: destroyed last
+    PracticeStart m_practice;                         // v0.4.17
+    CheckpointShelf m_shelf;                          // v0.4.17: before the lock: destroyed after it
+    std::unique_ptr<GameLock> m_lock;                 // before everything that uses the game: destroyed after it
     std::unique_ptr<RealEngineSimulator> m_sim;
+    std::vector<int> m_captureTicks;                  // v0.4.17
+    std::unique_ptr<gdfwr::fw::CheckpointSimulator> m_tier;   // v0.4.17: null unless the analysis starts from a checkpoint
     std::vector<gdfwr::Action> m_actions;
     uint64_t m_macroHash = 0;
     std::unique_ptr<gdfwr::fw::Engine> m_engine;

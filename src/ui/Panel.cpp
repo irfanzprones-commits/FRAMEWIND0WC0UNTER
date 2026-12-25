@@ -5,6 +5,7 @@
 #include <asp/fs/Path.hpp>
 #include <asp/fs/std.hpp>
 
+#include <algorithm>
 #include <climits>
 #include <ctime>
 #include <map>
@@ -252,6 +253,7 @@ void onAnalyzeDone(std::shared_ptr<Flow> f) {
 
 void startAnalyze(std::shared_ptr<Flow> f) {
     f->job = std::make_unique<G::FwAnalysisJob>(f->pl, *S().file, G::readFwSettings());
+    if (auto note = f->job->practiceNotice(); !note.empty()) G::notify(note, false);   // v0.4.17
     ProgressPopup::Hooks h;
     h.pump = [f](double ms) { return f->job->pump(ms); };
     h.status = [f]() { return f->job->statusText(); };
@@ -346,6 +348,13 @@ void runAnalyze() {
     if (!pl || !S().file) return;
     if (S().trace.end == gdfwr::TraceEnd::Died && gdfwr::realPlaybackProblem(&S().trace, gdfwr::computeMacroHash(S().file->macro), S().file->level.levelId).empty())
         G::notify("Your last Replay of this macro died: Analyze compares the silent replay with that death, and measures nothing unless it agrees.", false);
+    // v0.4.17: nothing to measure after the checkpoint: say so instead of quietly analysing the whole level
+    if (auto start = G::readPracticeStart(pl); start.active) {
+        auto const events = gdfwr::finalRunEvents(S().file->macro);
+        if (std::none_of(events.begin(), events.end(), [&](gdfwr::Event const& e) { return int(e.tick) >= start.tick; }))
+            return G::alertBox("Use Practice Mode", "The macro has no click after your latest checkpoint (tick " + std::to_string(start.tick) +
+                                                        ").\n\nPlace the checkpoint earlier, or turn Use Practice Mode off.");
+    }
     auto f = std::make_shared<Flow>();
     f->pl = pl;
     // a recording that is only exact to `res` ticks (no click-between-frames) is fine: the windows are measured by replaying the level
@@ -466,7 +475,7 @@ protected:
 };
 
 // ---- the panel ------------------------------------------------------------------------------------------------------------------
-enum Tag { tRecord = 1, tStop, tPause, tAnalyze, tReplay, tEdit, tPitch, tSave, tSaveAs, tLoad, tImport, tExport };
+enum Tag { tRecord = 1, tStop, tPause, tAnalyze, tReplay, tEdit, tPitch, tSave, tSaveAs, tLoad, tImport, tExport, tPractice };
 class GdfwrPanel;
 GdfwrPanel* s_panel = nullptr;  // the open panel, cleared by its destructor
 
@@ -534,7 +543,7 @@ protected:
         }
         struct Col { char const* title; float x; std::vector<int> tags; };
         std::vector<Col> cols = {{"Recorder", 0.17f, {tRecord, tStop, tPause}},
-                                 {"Analysis", 0.50f, {tAnalyze, tReplay, tEdit, tPitch}},
+                                 {"Analysis", 0.50f, {tAnalyze, tReplay, tEdit, tPitch, tPractice}},
                                  {"File", 0.83f, {tSave, tSaveAs, tLoad, tImport, tExport}}};
         for (auto& c : cols) {
             auto t = CCLabelBMFont::create(c.title, "goldFont.fnt");
@@ -570,6 +579,12 @@ protected:
             }
             case tEdit: EditPopup::create()->show(); return;
             case tPitch: openPitchPopup(); return;
+            case tPractice: {   // v0.4.17
+                const bool on = !Mod::get()->getSettingValue<bool>("use-practice-mode");
+                Mod::get()->setSettingValue<bool>("use-practice-mode", on);
+                if (on) G::notify("Analyze now starts at your latest Practice Mode checkpoint. Place it AFTER your Replay (Replay removes checkpoints).", false);
+                break;
+            }
             case tSave: doSave(false); break;
             case tSaveAs: doSave(true); break;
             case tLoad: pickFile(file::PickMode::OpenFile, "GDFWR recording", {".gdfwr"}, G::recordingsDir(), [](std::filesystem::path p) { ensureSaved([p] { loadFrom(p); }); }); break;
@@ -595,6 +610,7 @@ private:
             case tLoad: return "Load";
             case tImport: return "Import";
             case tPitch: return "Ring pitch";
+            case tPractice: return Mod::get()->getSettingValue<bool>("use-practice-mode") ? "Use Practice: On" : "Use Practice: Off";
             default: return "Export";
         }
     }
@@ -608,6 +624,7 @@ private:
             case tReplay: return "replay";
             case tEdit: return "edit";
             case tPitch: return "pitch";
+            case tPractice: return "play";
             case tSave: return "save";
             case tSaveAs: return "save_as";
             case tLoad: return "load";
@@ -626,6 +643,7 @@ private:
             case tPause: active = s.session.state() == St::Suspended || s.session.state() == St::Armed; break;
             case tReplay: active = s.replay.active; break;
             case tAnalyze: active = s.sim.active; break;
+            case tPractice: active = Mod::get()->getSettingValue<bool>("use-practice-mode"); break;
             default: break;
         }
         if (active) return skin::Look::On;
@@ -660,6 +678,7 @@ private:
             case tLoad: return rec ? "Stop recording first." : "";
             case tImport: return rec ? "Stop recording first." : pl ? "" : "Open the level first.";
             case tPitch: return {};  // ring pitch is always configurable
+            case tPractice: return s.sim.active ? "An analysis is running." : "";
         }
         return {};
     }

@@ -25,7 +25,15 @@ struct ccColor3B { uint8_t r, g, b; };
 struct ccColor4B { uint8_t r, g, b, a; };
 struct ccColor4F { float r, g, b, a; };
 class CCObject { public: virtual ~CCObject() = default; CCObject* autorelease() { return this; } void retain() {} void release() {} };
-class CCArray { public: unsigned count() { return unsigned(m_items.size()); } std::vector<CCObject*> m_items; };
+class CCArray : public CCObject {
+public:
+    static CCArray* create() { return new CCArray; }
+    unsigned count() { return unsigned(m_items.size()); }
+    CCObject* lastObject() { return m_items.empty() ? nullptr : m_items.back(); }
+    void addObject(CCObject* o) { m_items.push_back(o); }
+    void removeAllObjects() { m_items.clear(); }
+    std::vector<CCObject*> m_items;
+};
 class CCInteger : public CCObject { public: explicit CCInteger(int v = 0) : m_v(v) {} int getValue() const { return m_v; } int m_v; };
 class CCAction : public CCObject { public: int getTag() { return m_tag; } virtual bool isDone() { return false; } int m_tag = 0; };
 class CCActionInterval : public CCAction { public: float getElapsed() { return m_elapsed; } virtual float getDuration() { return m_duration; } float m_elapsed = 0, m_duration = 0; };
@@ -188,6 +196,9 @@ public:
     static std::map<std::string, double>& stubDoubles() {
         static std::map<std::string, double> m{{"ring-hold", 1.0}, {"ring-fade", 2.0}};
         return m;
+    }
+    template <class T> void setSettingValue(std::string const& key, T v) {
+        if constexpr (std::is_same_v<T, bool>) stubBools()[key] = v;
     }
     template <class T> T getSettingValue(std::string const& key) {
         if constexpr (std::is_same_v<T, int64_t>) { auto it = stubInts().find(key); return it != stubInts().end() ? it->second : 3000; }
@@ -359,13 +370,14 @@ struct PlayerObject : GameObject {      // v0.4.11: like the real class, a GameO
     bool m_isUpsideDown = false, m_isSideways = false, m_isShip = false, m_isBird = false, m_isBall = false, m_isDart = false, m_isRobot = false,
         m_isSpider = false, m_isSwing = false, m_isOnGround = false, m_isDashing = false, m_isGoingLeft = false, m_isDead = false;   // initialised: the state hash reads them
 };
-struct CheckpointObject : cocos2d::CCObject {};
 struct GJGameState {
     double m_levelTime = 0; float m_timeWarp = 1; bool m_isDualMode = false;
 #ifndef GDFWR_STUB_NO_HIDDEN_MEMBERS   // v0.4.12 (optional, read by src/game/Hidden.cpp)
     double m_totalTime = 0; unsigned m_commandIndex = 0, m_pauseCounter = 0; std::unordered_map<int, int> m_tweenActions; std::vector<int> m_dynamicMoveActions; cocos2d::CCPoint m_cameraPosition;
 #endif
 };
+struct PlayerCheckpoint : cocos2d::CCObject { cocos2d::CCPoint m_position; };
+struct CheckpointObject : cocos2d::CCObject { GJGameState m_gameState; PlayerCheckpoint* m_player1Checkpoint = nullptr; };
 struct LevelSettingsObject { bool m_twoPlayerMode = false, m_startDual = false; };
 struct EndPortalObject : GameObject {};
 namespace geode { template <class T, class U> T typeinfo_cast(U* p) { return dynamic_cast<T>(p); } }

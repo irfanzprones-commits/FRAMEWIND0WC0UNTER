@@ -3,7 +3,7 @@
 	"gd": {
 		"win": "2.2091"
 	},
-	"version": "v0.4.16-alpha.1",
+	"version": "v0.4.17-alpha.1",
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -143,6 +143,12 @@
 			"name": "Silent replay: mark the anti-cheat check as passed",
 			"description": "ON (default, 0.4.5). The game puts an invisible spike on the player in every tick until it has recorded that damage works, and a real playback records that in the first tick. The silent replay used to swallow that call, so the spike stayed on the player for the whole run and hid the real spikes behind it (the first jump of '120 fps jump' read 18 ticks instead of 2). ON = the silent replay does what a real playback does. OFF = the 0.4.4 behaviour.",
 			"default": true
+		},
+		"use-practice-mode": {
+			"type": "bool",
+			"name": "Use Practice Mode",
+			"description": "OFF (default): Analyze measures the whole level from 0%. ON: when the level is in Practice Mode and has a checkpoint, Analyze only measures the clicks from your latest checkpoint on, and starts its trials there instead of at 0%. The checkpoint only says WHERE to start: the physics state is taken from the macro's own run, and it is used only if a run from there is equal to a run from 0% (otherwise the trials start at 0%, and the result says so). The baseline is still replayed from 0%. Place the checkpoint after your Replay (Replay removes checkpoints).",
+			"default": false
 		},
 		"fw-proof": {
 			"type": "string",

@@ -77,6 +77,9 @@ public:
 
     // Earlier results of the SAME macro against the SAME baseline with the SAME settings are kept and not measured again (checked after the baseline).
     void resumeFrom(ResultStore previous);
+    // v0.4.17: the windows of an earlier result of the same measurement for inputs OUTSIDE [firstInput, lastInput] stay in this one, so that measuring a
+    // section does not throw the rest of a result away.
+    void keepOutsideRange(ResultStore previous);
 
     bool step();                      // at most one runTrial() call; true while there is more to do
     void run() { while (step()) {} }
@@ -142,7 +145,7 @@ private:
     size_t searchPos_ = 0;
     std::unique_ptr<InputSearch> search_;
     std::set<size_t> resumedInputs_;
-    std::optional<ResultStore> resume_;
+    std::optional<ResultStore> resume_, carry_;
 
     size_t gridVerified_ = 0;                   // grid rows made before the last good canary
     int gridLastChanged_ = 0;

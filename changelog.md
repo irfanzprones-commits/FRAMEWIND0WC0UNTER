@@ -1,3 +1,13 @@
+# 0.4.17 - Use Practice Mode: Analyze can start from your checkpoint
+**Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
+- **New setting and panel button "Use Practice Mode", off by default.** Off: Analyze works as in 0.4.16.
+- **On**, in Practice Mode with a checkpoint: only the clicks at or after the latest checkpoint are measured, and the trials start from a snapshot shortly before it instead of from 0%.
+- **The checkpoint says where to start.** The physics state is snapshotted from the macro's own run (not from your hand-played attempt) with the game's checkpoint, and is used only after a run from it equals the run from 0% tick for tick. The first changed trials are also run both ways. When any of that fails, the trials start at 0% and the result says why.
+- **Still from 0%.** The baseline, the comparison with the real playback, and any trial that moves a click to before the snapshot. Ticks and percentages are those of the whole level.
+- **Fallback.** Practice Mode off or no checkpoint: the whole level from 0%.
+- Your checkpoints are set aside during the analysis and put back afterwards. Windows before the checkpoint from an earlier result of the same measurement are kept.
+- Place the checkpoint AFTER the Replay: Replay removes checkpoints.
+
 # 0.4.16 - desync ticks: a tick whose click survives is counted although the later recorded ticks do not
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
 - **Reported.** On "wave" the ring of the release at tick 620 shows 1; releasing at 619 also works, with the next press (671) one tick early.

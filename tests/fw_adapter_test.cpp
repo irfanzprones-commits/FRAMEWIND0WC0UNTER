@@ -14,6 +14,7 @@
 #include <sstream>
 
 #include "analysis/Engine.hpp"
+#include "analysis/PracticeStart.hpp"
 #include "core/Probe.hpp"
 #include "core/Session.hpp"
 #include "core/Trace.hpp"
@@ -39,6 +40,11 @@ static int g_fail = 0, g_checks = 0;
 
 // ---- the fake game: the player runs right 1 unit per tick; an obstacle kills it at `tick` unless a press was applied in [lo, hi] ----
 struct Obstacle { int tick, lo, hi; };
+// v0.4.17: what the fake game keeps in a checkpoint (the held button is not part of it, as in the real game)
+struct FakeCheckpoint : CheckpointObject {
+    float x = 0, y = 0, activeX = 0; int tick = 0, lastPress = 0; bool ship = false, flip = false, started = false;
+    PlayerCheckpoint player;
+};
 struct FakeGame : PlayLayer {
     std::vector<Obstacle> obstacles;
     float portalX = 1000.f;
@@ -78,6 +84,7 @@ struct FakeGame : PlayLayer {
     FakeGame() {
         m_anticheatSpike = &acSpike; acSpike.m_objectID = 8;
         m_player1 = &p1;
+        m_checkpointArray = &checkpoints;
         m_endPortal = &portal;
         m_level = &level; level.m_levelName = "Fake";
         portal.setPositionX(portalX);
@@ -103,6 +110,29 @@ struct FakeGame : PlayLayer {
         portal.setPositionX(portalX);
     }
     void startGame() override { m_started = true; }
+    // v0.4.17: the game's checkpoints. A reset in Practice Mode loads the last one of the list.
+    cocos2d::CCArray checkpoints;
+    std::vector<std::unique_ptr<FakeCheckpoint>> made;
+    long loads = 0;
+    float restoreError = 0.f;            // how wrong a loaded checkpoint is about the height of the player
+    CheckpointObject* createCheckpoint() override {
+        auto c = std::make_unique<FakeCheckpoint>();
+        c->x = x; c->y = p1.getPositionY(); c->activeX = activeX; c->tick = tick; c->lastPress = lastPress;
+        c->ship = p1.m_isShip; c->flip = p1.m_isUpsideDown; c->started = m_started;
+        c->m_gameState = m_gameState; c->player.m_position = {x, c->y}; c->m_player1Checkpoint = &c->player;
+        made.push_back(std::move(c));
+        return made.back().get();
+    }
+    void removeAllCheckpoints() override { if (m_checkpointArray) m_checkpointArray->removeAllObjects(); }
+    void resetLevel() override {
+        if (!m_isPracticeMode || !m_checkpointArray || m_checkpointArray->count() == 0) return resetLevelFromStart();
+        auto* c = static_cast<FakeCheckpoint*>(m_checkpointArray->lastObject());
+        resetLevelFromStart();
+        loads++;
+        x = c->x; tick = c->tick; lastPress = c->lastPress; activeX = c->activeX; m_started = c->started;
+        m_gameState = c->m_gameState;
+        p1.setPositionX(x); p1.setPositionY(c->y + restoreError); p1.m_isShip = c->ship; p1.m_isUpsideDown = c->flip;
+    }
     int ownSeenMax = 0;                     // v0.4.5: the highest State::ownButtons that handleButton saw (the mod's own feeding raises it)
     void handleButton(bool down, int, bool) override {
         ownSeenMax = std::max(ownSeenMax, G::State::get().ownButtons);
@@ -265,9 +295,9 @@ static void testHorizonAndLimits() {
     F::TrialRequest lim; lim.toCompletion = true; lim.hardLimitTick = 100;      // the level is longer than that
     auto b = run(r.sim, in, lim, 2);
     CHECK(b.end == F::Termination::Invalid && b.invalidWhy.find("did not end") != std::string::npos);
-    F::TrialRequest snap; snap.startTick = 10;                                  // snapshot tiers are not implemented: said, not faked
+    F::TrialRequest snap; snap.startTick = 10;                                  // no snapshot was made at that tick: said, not faked
     auto c = run(r.sim, in, snap, 3);
-    CHECK(c.end == F::Termination::Invalid && c.invalidWhy.find("level start") != std::string::npos);
+    CHECK(c.end == F::Termination::Invalid && c.invalidWhy.find("could not be loaded") != std::string::npos);
 }
 static void testRejoin() {
     Rig r;
@@ -2014,7 +2044,128 @@ static void testRealFramesBetweenSlicesDoNotChangeTheSilentReplay() {
     std::filesystem::remove_all(dir);
 }
 
+// v0.4.17, Use Practice Mode: the snapshot is made and loaded by the real adapter (and Bridge.cpp loadSnapshotForSim).
+static void testARunFromASnapshotIsTheSameAsTheRunFromTheStart() {
+    Rig r;
+    r.game.m_isPracticeMode = true;
+    r.game.obstacles = {{700, 601, 700}};
+    r.sim.environment();
+    auto in = macro({{300, 1}, {310, 0}, {650, 1}, {660, 0}});
+    auto a = full();
+    a.captureTicks = {500};
+    const auto base = run(r.sim, in, a, 1);
+    CHECK(base.end == F::Termination::LevelEnd);
+    CHECK(base.capturedTicks == std::vector<int>({500}));
+    const long stepsBefore = r.game.stepsRun;
+    auto b = full();
+    b.startTick = 500;
+    b.wantEndState = true;
+    const auto from = run(r.sim, in, b, 2);
+    CHECK(from.end == F::Termination::LevelEnd && from.endTick == base.endTick);
+    CHECK_EQ(r.game.loads, 1L);
+    CHECK_EQ(r.game.stepsRun - stepsBefore, long(base.endTick + 1 - 500));      // nothing before the snapshot is simulated
+    CHECK_EQ(from.ticksSimulated, base.endTick + 1 - 500);
+    CHECK(from.hashes == std::vector<uint64_t>(base.hashes.begin() + 500, base.hashes.end()));
+    CHECK(from.endState != 0);
+    CHECK_EQ(r.game.checkpoints.count(), 0u);                                    // the list is left empty
+    // without Practice Mode there is no snapshot to make and none to load
+    r.game.m_isPracticeMode = false;
+    CHECK(run(r.sim, in, a, 3).capturedTicks.empty());
+    CHECK(run(r.sim, in, b, 4).end == F::Termination::Invalid);
+}
+
+static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
+    auto& S = G::State::get();
+    auto dir = scratchDir("gdfwr_practice_job_test");
+    geode::Mod::stubBools()["probe-enabled"] = false;
+    auto file = jobFile(1100);
+    for (auto a : std::vector<std::array<int, 2>>{{600, 1}, {610, 0}, {800, 1}, {810, 0}}) {
+        Event e; e.seq = uint32_t(file.macro.events.size()); e.tick = e.editedTick = a[0]; e.player = 0;
+        e.type = a[1] ? EventType::Press : EventType::Release; e.source = "keyboard";
+        file.macro.events.push_back(e);
+    }
+    file.macro.macroHash = computeMacroHash(file.macro);
+    auto settings = [] {
+        G::FwSettings st = G::readFwSettings();
+        st.minSliceMs = 1000.0;
+        st.tracePlayback = false;
+        st.engine.baseline.requireRealPlayback = false;
+        return st;
+    };
+    struct Result { long steps = 0, loads = 0; std::vector<F::WindowRecord> records; std::vector<std::string> proof; std::string tier, notice; };
+    auto analyze = [&](bool toggle, bool practice, bool placed, float restoreError) {
+        geode::Mod::stubBools()["use-practice-mode"] = toggle;
+        FakeGame game;
+        game.m_isPracticeMode = practice;
+        game.restoreError = restoreError;
+        FakeCheckpoint theirs;                                                  // placed by hand at tick 500
+        theirs.m_gameState.m_levelTime = 500.0 / 240.0;
+        theirs.player.m_position = {500.f, 20.f};
+        theirs.m_player1Checkpoint = &theirs.player;
+        if (placed) game.checkpoints.addObject(&theirs);
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        Result out;
+        {
+            G::FwAnalysisJob job(&game, file, settings());
+            out.notice = job.practiceNotice();
+            pumpJob(job);
+            CHECK(job.finished() && !job.nothingMeasured());
+            out.proof = job.proofLines();
+            job.releaseGame(true);
+            const auto saved = job.takeFile();
+            CHECK(saved.fw && saved.fw->complete);
+            if (saved.fw) { out.records = saved.fw->records; out.tier = saved.fw->header.snapshotTier; }
+        }
+        // the person's list is the game's list again, with their checkpoint in it
+        CHECK(game.m_checkpointArray == &game.checkpoints);
+        if (placed && toggle && practice) CHECK(game.checkpoints.count() == 1u && game.checkpoints.lastObject() == &theirs);
+        CHECK_EQ(game.m_isPracticeMode, practice);
+        out.steps = game.stepsRun;
+        out.loads = game.loads;
+        S.sim.end();
+        return out;
+    };
+    auto says = [](std::vector<std::string> const& lines, char const* what) {
+        for (auto const& l : lines) if (l.find(what) != std::string::npos) return true;
+        return false;
+    };
+
+    const Result off = analyze(false, true, true, 0.f);
+    CHECK(off.notice.empty() && off.loads == 0 && off.tier == "L0" && !says(off.proof, "Practice start") && !says(off.proof, "Use Practice Mode"));
+    const Result on = analyze(true, true, true, 0.f);
+    CHECK(on.loads > 0 && on.tier == "practice-checkpoint");
+    const std::string from = "Trials started from tick " + std::to_string(500 - settings().engine.search.scanRange - 2);
+    CHECK(says(on.proof, from.c_str()));
+    CHECK(on.steps < off.steps);
+    CHECK(off.records.size() > on.records.size() && !on.records.empty());
+    for (auto const& w : on.records) {
+        CHECK(w.tick >= 500);
+        bool same = false;
+        for (auto const& v : off.records)
+            if (v.input == w.input) same = v.status == w.status && v.effective == w.effective && v.raw == w.raw && v.progress == w.progress && v.tick == w.tick;
+        CHECK(same);
+    }
+    // a restore that is off by one unit is noticed, the trials start at 0% and the windows are the same
+    const Result bad = analyze(true, true, true, 1.f);
+    CHECK(bad.tier == "L0" && says(bad.proof, "still started at 0%"));
+    CHECK_EQ(bad.records.size(), on.records.size());
+    for (size_t i = 0; i < bad.records.size() && i < on.records.size(); i++) CHECK(bad.records[i].effective == on.records[i].effective);
+    // Practice Mode off, or no checkpoint: the whole level from 0%, and said
+    for (const bool practice : {false, true}) {
+        const Result none = analyze(true, practice, !practice, 0.f);
+        CHECK_EQ(none.loads, 0L);
+        CHECK_EQ(none.records.size(), off.records.size());
+        CHECK(says(none.proof, "analyzed from 0%") && none.notice.find("starts at 0%") != std::string::npos);
+    }
+    geode::Mod::stubBools()["use-practice-mode"] = false;
+    geode::Mod::stubBools()["probe-enabled"] = true;
+    std::filesystem::current_path(std::filesystem::temp_directory_path());
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
+    testARunFromASnapshotIsTheSameAsTheRunFromTheStart();
+    testTheJobStartsFromThePersonsCheckpointAndPutsItBack();
     testEnvironment();
     testPlatformerIsRefusedBeforeAnyRestart();
     testBaselineTraceConventions();

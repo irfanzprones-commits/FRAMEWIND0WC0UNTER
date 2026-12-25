@@ -88,6 +88,7 @@ TrialRequest BaselineBuilder::nextRequest(uint64_t id) const {
     rq.id = id;
     rq.inputs = &rec_.inputs;
     rq.toCompletion = true;
+    rq.fromLevelStart = true;
     rq.wantTrace = true;
     rq.physFrom = 0;
     rq.physTo = INT_MAX;

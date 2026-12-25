@@ -40,7 +40,12 @@ struct EnvironmentInfo {
 struct TrialRequest {
     uint64_t id = 0;                                   // the same id on every call that continues a run that answered `pending`
     const std::vector<InputEvent>* inputs = nullptr;   // the COMPLETE input list of this trial, in application order
-    int startTick = 0;                                 // tier L0 always starts at tick 0; reserved for snapshot tiers
+    int startTick = 0;                                 // 0 = from the level start (tier L0). > 0: from the snapshot that an earlier run made at this tick
+                                                       // (PracticeStart.hpp); hashes, samples, route and physics hashes then begin at this tick
+    // v0.4.17 (Use Practice Mode, PracticeStart.hpp):
+    std::vector<int> captureTicks;                     // make a snapshot at the START of each of these ticks (TrialReport::capturedTicks says which were made)
+    bool fromLevelStart = false;                       // this run must be a run from 0% whatever else is possible (the baseline)
+    bool wantEndState = false;                         // report the state hash after the last step (TrialReport::endState)
     // v0.4.7, the unchanged prefix. Every tick BEFORE `prefixSafeUntilTick` gets exactly the inputs of the baseline, so the run is the baseline's up to there (the game is
     // deterministic and the baseline was proven to repeat itself). The simulator may then skip the checks that can only have the baseline's answer (the level end, the route
     // snapshot) for those ticks, and take the route events of the prefix from `prefixRoute` (the baseline's route). It still steps every tick: this is NOT a snapshot tier.
@@ -79,6 +84,8 @@ struct TrialReport {
     std::string invalidWhy;
     int invalidTick = -1;
     int ticksSimulated = 0;                            // cost accounting
+    std::vector<int> capturedTicks;                    // TrialRequest::captureTicks: the snapshots that were made
+    uint64_t endState = 0;                             // TrialRequest::wantEndState
 };
 
 class ISimulator {

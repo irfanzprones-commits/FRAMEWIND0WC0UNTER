@@ -55,6 +55,7 @@ Engine::Engine(ISimulator& sim, std::vector<InputEvent> inputs, EngineOptions op
 }
 
 void Engine::resumeFrom(ResultStore previous) { resume_ = std::move(previous); }
+void Engine::keepOutsideRange(ResultStore previous) { carry_ = std::move(previous); }
 
 std::string Engine::validateInputs() const {
     bool held[2] = {false, false};
@@ -156,6 +157,7 @@ bool Engine::planDead() {
         const uint32_t rseq = c.release == kNoInput ? pseq : inputs_[c.release].seq;
         const int first = inputs_[c.press].tick;
         const int last = c.release == kNoInput ? first : inputs_[c.release].tick;
+        pending_.rq = TrialRequest{};
         probe_ = std::make_unique<DeadProbe>(*baseline_, withoutSeqs(current_, pseq, rseq), first, last, opt_.search);
     }
     probe_->fillRequest(pending_.rq);
@@ -217,6 +219,15 @@ void Engine::prepareSearch() {
         }
         if (kept) store_.notes.push_back(std::to_string(kept) + " windows were taken over from an earlier run of the same measurement.");
     }
+    if (carry_ && carry_->inputs == inputs_ && carry_->header.baselineDigest == baseline_->digest() && carry_->header.options == store_.header.options) {
+        int kept = 0;
+        for (const auto& r : carry_->records) {
+            if (r.input >= inputs_.size() || inRange(r.input)) continue;
+            store_.records.push_back(r);
+            kept++;
+        }
+        if (kept) store_.notes.push_back(std::to_string(kept) + " windows outside the measured section were kept from the earlier result.");
+    }
     // dead clicks need no search
     for (size_t i : todo_) {
         if (!deadSeqs_.count(inputs_[i].seq)) continue;
@@ -261,6 +272,7 @@ bool Engine::planSearch() {
         }
         pending_.q = *q;
         pending_.inputs = search_->trialInputs(*q);
+        pending_.rq = TrialRequest{};
         search_->fillRequest(pending_.rq, *q, pending_.inputs);
         pending_.rq.id = nextId();
         pending_.role = Role::Search;
