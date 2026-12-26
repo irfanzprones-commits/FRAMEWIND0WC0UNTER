@@ -11,11 +11,7 @@ else()
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-<<<<<<< HEAD
 project(GDFWR VERSION 0.5.0)
-=======
-project(GDFWR VERSION 0.4.17)
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 # The pre-release tag (project() only takes numbers); mod.json says "v<number><tag>" and tests/syntax_check.sh checks that both agree. Empty = a release.
 set(GDFWR_VERSION_TAG "-alpha.1")
 
@@ -42,3 +38,4 @@ if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
         )
     endif()
 endif()
+
