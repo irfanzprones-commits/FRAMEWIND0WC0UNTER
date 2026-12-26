@@ -205,7 +205,10 @@ public:
         else if constexpr (std::is_same_v<T, bool>) { auto it = stubBools().find(key); return it != stubBools().end() ? it->second : false; }
         else if constexpr (std::is_same_v<T, double>) { auto it = stubDoubles().find(key); return it != stubDoubles().end() ? it->second : 0.0; }
         else if constexpr (std::is_same_v<T, std::string>) { auto it = stubStrings().find(key); return it != stubStrings().end() ? it->second : std::string(); }
-        else return T{};
+        else {
+            static_assert(!std::is_same_v<T, std::filesystem::path>, "Geode has no std::filesystem::path setting value: a file setting is asp::fs::Path");
+            return T{};
+        }
     }
     std::string expandSpriteName(std::string_view name) { return "clirfan.gdfwr/" + std::string(name); }
 #ifndef GDFWR_STUB_NO_MODLIST_MEMBERS   // v0.4.11: the list of loaded mods and their hooks (OPTIONAL bindings: src/game/Probe.cpp probeModsText compiles with and without them)

@@ -40,8 +40,10 @@ std::string ringSoundPath() {
     // "_spr" puts the mod id in front, which is how a file of the resources folder is found. The path goes through a std::string, so this
     // compiles whatever type "_spr" returns.
     const std::string classic("classic.wav"_spr);
-    const auto chosen = Mod::get()->getSettingValue<std::filesystem::path>("ring-sound-file");
-    if (chosen.empty()) return classic;
+    // Geode gives a "file" setting as asp::fs::Path (there is no getSettingValue<std::filesystem::path>). Its string() is UTF-8.
+    const std::string setting = Mod::get()->getSettingValue<asp::fs::Path>("ring-sound-file").string();
+    if (setting.empty()) return classic;
+    const std::filesystem::path chosen(std::u8string(setting.begin(), setting.end()));
     // the file is opened again only when the choice or the file itself changed: a ring must not cost more than a look at its date and size
     static std::filesystem::path seen;
     static std::filesystem::file_time_type date{};
