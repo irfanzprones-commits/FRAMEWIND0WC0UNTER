@@ -3,7 +3,11 @@
 	"gd": {
 		"win": "2.2091"
 	},
+<<<<<<< HEAD
+	"version": "v0.5.0-alpha.1",
+=======
 	"version": "v0.4.17-alpha.1",
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 	"id": "clirfan.gdfwr",
 	"name": "GDFWR - Frame Window Recorder",
 	"developer": "clirfan",
@@ -21,6 +25,17 @@
 			"resources/hud_dot.png",
 			"resources/hud_progress_track.png",
 			"resources/hud_progress_fill.png",
+<<<<<<< HEAD
+			"resources/btn_library.png",
+			"resources/btn_library_off.png",
+			"resources/btn_pathfinder.png",
+			"resources/btn_pathfinder_off.png",
+			"resources/btn_check.png",
+			"resources/btn_check_off.png",
+			"resources/btn_trash.png",
+			"resources/btn_trash_off.png",
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 			"resources/btn_wide.png",
 			"resources/btn_wide_on.png",
 			"resources/btn_wide_off.png",
@@ -380,7 +395,11 @@
 		"ring-sound": {
 			"type": "bool",
 			"name": "Play a sound when a ring appears",
+<<<<<<< HEAD
+			"description": "Plays the ring sound (classic.wav or your own file) for every ring with a measured window; the grey ? ring is silent. Every label has its own pitch: set it with the Ring pitch button in the GDFWR panel or above the counters during a replay.",
+=======
 			"description": "Plays classic.wav for every ring with a measured window; the grey ? ring is silent. Every label has its own pitch: set it with the Ring pitch button in the GDFWR panel or above the counters during a replay.",
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 			"default": true
 		},
 		"ring-sound-volume": {
@@ -391,6 +410,22 @@
 			"min": 0.0,
 			"max": 1.0
 		},
+<<<<<<< HEAD
+		"ring-sound-file": {
+			"type": "file",
+			"name": "Custom ring sound",
+			"description": "A .wav, .ogg, .mp3 or .flac file played instead of classic.wav, by the rings and by the Play button of Ring pitch. Empty, missing or not a sound of these formats: classic.wav is played.",
+			"default": "",
+			"control": "pick-file",
+			"filters": [
+				{
+					"description": "Sound files",
+					"files": ["*.wav", "*.ogg", "*.mp3", "*.flac"]
+				}
+			]
+		},
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 		"title-diagnostics": {
 			"type": "title",
 			"name": "Diagnostics"

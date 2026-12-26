@@ -29,9 +29,15 @@ class CCArray : public CCObject {
 public:
     static CCArray* create() { return new CCArray; }
     unsigned count() { return unsigned(m_items.size()); }
+<<<<<<< HEAD
+    void addObject(CCObject* o) { m_items.push_back(o); }
+    void removeAllObjects() { m_items.clear(); }
+    CCObject* lastObject() { return m_items.empty() ? nullptr : m_items.back(); }
+=======
     CCObject* lastObject() { return m_items.empty() ? nullptr : m_items.back(); }
     void addObject(CCObject* o) { m_items.push_back(o); }
     void removeAllObjects() { m_items.clear(); }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     std::vector<CCObject*> m_items;
 };
 class CCInteger : public CCObject { public: explicit CCInteger(int v = 0) : m_v(v) {} int getValue() const { return m_v; } int m_v; };
@@ -197,9 +203,12 @@ public:
         static std::map<std::string, double> m{{"ring-hold", 1.0}, {"ring-fade", 2.0}};
         return m;
     }
+<<<<<<< HEAD
+=======
     template <class T> void setSettingValue(std::string const& key, T v) {
         if constexpr (std::is_same_v<T, bool>) stubBools()[key] = v;
     }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     template <class T> T getSettingValue(std::string const& key) {
         if constexpr (std::is_same_v<T, int64_t>) { auto it = stubInts().find(key); return it != stubInts().end() ? it->second : 3000; }
         else if constexpr (std::is_same_v<T, bool>) { auto it = stubBools().find(key); return it != stubBools().end() ? it->second : false; }
@@ -227,6 +236,10 @@ public:
         if constexpr (std::is_integral_v<T>) { auto it = stubSaved().find(k); return it != stubSaved().end() ? T(it->second) : fallback; }
         else return fallback;
     }
+<<<<<<< HEAD
+    template <class T> void setSettingValue(std::string const& key, T const& v) { if constexpr (std::is_same_v<T, bool>) stubBools()[key] = v; }
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     template <class T> void setSavedValue(std::string const& k, T const& v) { if constexpr (std::is_integral_v<T>) stubSaved()[k] = int64_t(v); }
 };
 class Loader {
@@ -376,7 +389,11 @@ struct GJGameState {
     double m_totalTime = 0; unsigned m_commandIndex = 0, m_pauseCounter = 0; std::unordered_map<int, int> m_tweenActions; std::vector<int> m_dynamicMoveActions; cocos2d::CCPoint m_cameraPosition;
 #endif
 };
+<<<<<<< HEAD
+struct PlayerCheckpoint : cocos2d::CCObject { cocos2d::CCPoint m_position; };            // 2.2091
+=======
 struct PlayerCheckpoint : cocos2d::CCObject { cocos2d::CCPoint m_position; };
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 struct CheckpointObject : cocos2d::CCObject { GJGameState m_gameState; PlayerCheckpoint* m_player1Checkpoint = nullptr; };
 struct LevelSettingsObject { bool m_twoPlayerMode = false, m_startDual = false; };
 struct EndPortalObject : GameObject {};

@@ -4,7 +4,11 @@ Source: `tools/gen_ui_textures.py` (Pillow). Files are 4x (UHD): Geode takes eac
 the `-hd` and low versions itself, so a texture is always (pixels / 4) points big in the game. Sprite names get the mod id in front:
 `btn_play.png` -> `clirfan.gdfwr/btn_play.png` (`"btn_play.png"_spr`, or `skin::tex("btn_play")`).
 
+<<<<<<< HEAD
+Only the textures the code asks for are bundled (60 + the two ring pictures). To use another one: copy it from the generator output into `resources/`,
+=======
 Only the textures the code asks for are bundled (52 + the two ring pictures). To use another one: copy it from the generator output into `resources/`,
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 add it to `mod.json` and ask for it through `src/ui/Skin.hpp`.
 
 ## Nine-slice (geode::NineSlice, Geode 6)
@@ -32,7 +36,13 @@ hud_panel: the bottom 64 px are border (y 294-303) + hard shadow (304-311) + cle
 | button | normal | Off (grey) | On (lit) |
 |---|---|---|---|
 | Record | Record | cannot start | recording is active (the button stays lit although it is disabled) |
+<<<<<<< HEAD
+| Stop, Save, Save As, Load, Recordings, Import, Export, Edit clicks, Ring pitch | as is | `reasonFor()` is not empty | - |
+| Pathfinder | - | always (placeholder) | - |
+| Remove, Verify (Edit clicks) | as is | nothing to remove / the click is not edited | - |
+=======
 | Stop, Save, Save As, Load, Import, Export, Edit clicks, Ring pitch | as is | `reasonFor()` is not empty | - |
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 | Pause Rec / Resume Rec / Continue Rec | pause icon (recording) | `reasonFor()` is not empty | recording is paused or armed (play icon) |
 | Analyze / Analyze again | as is | `reasonFor()` is not empty | an analysis is running |
 | Replay | as is | `reasonFor()` is not empty | a replay is running |
