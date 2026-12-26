@@ -17,6 +17,12 @@ inline constexpr int kOffsetCap = 12;          // Analysis section 2
 inline constexpr int kJump = 1;                // button 1 = jump (Part 1, 2.3)
 inline constexpr uint16_t kFormatVersion = 1;  // Part 2, 2.3
 inline constexpr uint16_t kMinReaderVersion = 1;
+<<<<<<< HEAD
+// v0.5.0: a file with removed events needs a reader that knows EventFlag::Removed. An older mod would silently play the removed clicks again, so such a
+// file is written with minReader 2 and the older mod refuses it. A file without removed events is still written for version 1.
+inline constexpr uint16_t kRemovedReaderVersion = 2;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // The measurement a result was made with. "fw-1" is the rebuilt analysis (src/analysis): every verdict comes from the game engine, the baseline replay
 // was proven to reproduce itself before anything was measured, and every window carries a status (exact / at least / unknown / unstable / dead).
 // A legacy result with any other spec was measured with the old engine (silent-replay calibration, stop-at-first-failure scan, hash-only passes):
@@ -55,7 +61,13 @@ enum class MarkerKind : uint8_t {
 };
 enum class EventType : uint8_t { Release = 0, Press = 1 };
 
+<<<<<<< HEAD
+// Removed (v0.5.0): the click editor took this press or release out of the macro. The event stays in the file (Restore brings it back) but it is not part
+// of the final run any more: it is not replayed, exported, hashed or measured.
+namespace EventFlag { inline constexpr uint8_t Synthetic = 1, Edited = 2, UncertainTick = 4, Junction = 8, Removed = 16; }
+=======
 namespace EventFlag { inline constexpr uint8_t Synthetic = 1, Edited = 2, UncertainTick = 4, Junction = 8; }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 namespace SegFlag { inline constexpr uint8_t UnreliableInput = 1, UnreliableTick = 2, TpsChanged = 4; }
 
 struct Warning {

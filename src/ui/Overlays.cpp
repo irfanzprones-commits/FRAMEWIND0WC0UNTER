@@ -231,7 +231,11 @@ void ReplayHud::onAction(PlayLayer* pl, gdfwr::ReplayRing const& ring, CCPoint w
 
     Ring r;
     r.colour = ring.known ? gdfwr::replayBucketColor(ring.bucket) : 0x888888;
+<<<<<<< HEAD
+    std::string txt = gdfwr::ringLabel(ring);
+=======
     std::string txt = ring.known ? std::to_string(ring.window) + (ring.plus ? "+" : "") : "?";
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     r.level = where;
     r.follow = mod->getSettingValue<bool>("ring-follow-level");
     r.node = CCNode::create();

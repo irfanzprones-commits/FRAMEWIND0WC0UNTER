@@ -21,6 +21,11 @@ struct OriginalCheck {
     // v0.4.5: the real playback and the silent replay differed at a few ticks, but only as a short settling of the player on a surface that both runs recover from
     // (core/Original.hpp, classifyDifferences). `ok` is true then; these say what was accepted so that the result can say it too. 0 = nothing was accepted.
     int transientTicks = 0, transientFirst = -1, transientLast = -1;
+<<<<<<< HEAD
+    // v0.5.0: only for a baseline that stopped at a tick: the runs differ only in a short settling that could not be seen to heal before the stop.
+    bool unsettled = false;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 };
 const char* originalKindName(OriginalCheck::Kind k);
 
@@ -34,6 +39,10 @@ struct BaselineRecord {
     uint64_t finalHash = 0;
     std::string endVia;
     int replays = 0;                       // how many identical replays were proven
+<<<<<<< HEAD
+    bool stoppedAtTick = false;            // the replays ended at BaselineOptions::stopTick, not at the end of the level: endTick is that tick
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     OriginalCheck original;
     EnvironmentInfo env;
     uint64_t digest() const;               // over the hashes, the route and the end tick: ties a result file to the baseline it was measured against
@@ -53,6 +62,10 @@ struct BaselineFailure {
     int tick = -1;
     std::string message;
     std::optional<Mismatch> mismatch;
+<<<<<<< HEAD
+    bool unsettled = false;   // OriginalCheck::unsettled
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 };
 
 struct BaselineOptions {
@@ -60,6 +73,11 @@ struct BaselineOptions {
     int hardLimitTick = INT_MAX;           // a replay that has not ended by then is Invalid
     int recordedEndTick = 0;               // the tick at which the ORIGINAL run's levelComplete() fired (0 = unknown). The level end of a replay must not be later.
     bool requireRealPlayback = false;      // the baseline must have been compared with a real playback of this macro
+<<<<<<< HEAD
+    int stopTick = INT_MAX;                // v0.5.0 (Verify): the replays end after this tick (inclusive). Every other check is the same. INT_MAX = to the end of the level.
+    std::string subject = "unchanged macro";   // what the messages call the macro that is replayed
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     OriginalCheckFn original;              // compares the baseline with a real playback; may return kind None when there is none
 };
 

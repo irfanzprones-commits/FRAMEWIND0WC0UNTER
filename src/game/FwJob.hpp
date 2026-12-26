@@ -1,6 +1,10 @@
 // Drives one analysis (analysis/Engine.hpp) against the real game in time slices, and turns what it finds into the file: the measurement (FWAN), its
 // per-click view (ANAL), the baseline. It owns the game lock for the whole analysis. No decision about windows is made here.
 #pragma once
+<<<<<<< HEAD
+#include <climits>
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 #include <memory>
 #include <string>
 
@@ -11,6 +15,10 @@
 #include "analysis/PracticeStart.hpp"
 #include "core/FwView.hpp"
 #include "core/Original.hpp"
+<<<<<<< HEAD
+#include "core/Verify.hpp"
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
 namespace gdfwr::game {
 
@@ -75,6 +83,11 @@ public:
     bool stoppedEarly() const { return m_stoppedEarly; }   // a result exists but it is incomplete (budget, cancel, desync): see message()
     std::string const& message() const { return m_message; }
     std::string const& code() const { return m_code; }
+<<<<<<< HEAD
+    // v0.5.0 (Verify = engine.baselineOnly): the answer. Nothing of the file is changed by such a job.
+    gdfwr::VerifyReport const& verifyResult() const { return m_verify; }
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     // The comparison with the real playback (only when the gate refused for a reason that comparison can explain, and the setting is on).
     bool haveReport() const { return m_haveReport; }
     gdfwr::TraceReport const& report() const { return m_report; }
@@ -100,6 +113,11 @@ private:
     std::unique_ptr<gdfwr::fw::Engine> makeEngine();   // v0.4.9: the engine of this job (also the second one, when the baseline is tried again in display frames)
     void planFrames();                                 // v0.4.9: the frame shape of the last real playback, for the silent replay
     bool retryWithoutPractice();                       // Use Practice Mode: true = the baseline failed in Practice Mode and a new engine tries without it
+<<<<<<< HEAD
+    bool retryUnsettled();                             // v0.5.0 (Verify): follow the run a little further when a settling could not be seen to heal
+    void finishVerify();
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     bool retryWithFrames();                            // v0.4.9: true = the baseline did not equal the real playback and a new engine now tries it in display frames
     void hideWorld();      // v0.4.7: stop drawing the level objects while the analysis runs (the simulation does not need them drawn)
     void showWorld();      // ... and draw them again; safe to call any number of times
@@ -127,6 +145,12 @@ private:
     bool m_finished = false, m_nothing = false, m_cancelled = false, m_stoppedEarly = false;
     bool m_savePoint = false;     // v0.4.8
     int m_resumedWindows = 0;     // v0.4.8
+<<<<<<< HEAD
+    int m_verifyStop = INT_MAX;   // v0.5.0: the tick Verify was asked to stop at
+    bool m_extended = false;      // v0.5.0
+    gdfwr::VerifyReport m_verify;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     std::string m_message, m_code;
     gdfwr::TraceReport m_report;
     bool m_haveReport = false;

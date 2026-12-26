@@ -12,6 +12,14 @@ static std::string sampleText(const Sample& s) {
     return b;
 }
 
+<<<<<<< HEAD
+int realDeathTick(const RealTrace& real) {
+    if (real.killTick >= 0) return real.killTick;
+    return real.calls.empty() ? -1 : real.calls.back().tick;   // a restart by hand: no killer was noted
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 std::string realPlaybackProblem(const RealTrace* real, uint64_t macroHash, int64_t levelId) {
     if (!real || !real->any()) return "no real playback of this macro was recorded";
     if (real->macroHash != macroHash || real->levelId != levelId) return "the last real playback was of another macro or level";
@@ -67,7 +75,11 @@ TransientDiff classifyDifferences(std::vector<Sample> const& sim, TickSeries con
                 return d;
             }
     }
+<<<<<<< HEAD
+    if (lastCompared - d.last < kTransientReconverge) { d.unsettled = true; d.why = "the runs are not equal again for the last " + std::to_string(kTransientReconverge) + " ticks (the last difference is at tick " + std::to_string(d.last) + ")"; return d; }
+=======
     if (lastCompared - d.last < kTransientReconverge) { d.why = "the runs are not equal again for the last " + std::to_string(kTransientReconverge) + " ticks (the last difference is at tick " + std::to_string(d.last) + ")"; return d; }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     d.only = true;
     return d;
 }
@@ -78,11 +90,21 @@ fw::OriginalCheck compareWithRealPlayback(const fw::BaselineRecord& base, const 
     if (std::string why = realPlaybackProblem(real, macroHash, levelId); !why.empty()) return none(why);
 
     c.kind = fw::OriginalCheck::Kind::RealPlayback;
+<<<<<<< HEAD
+    // v0.5.0: a baseline that stopped at a tick is compared up to that tick only; a playback that died LATER says nothing against it
+    const bool diedLater = base.stoppedAtTick && real->end == TraceEnd::Died && realDeathTick(*real) > base.endTick;
+    if (real->end == TraceEnd::Died && !diedLater) {
+        c.ok = false;
+        c.firstMismatchTick = base.stoppedAtTick ? realDeathTick(*real) : real->calls.empty() ? -1 : real->calls.back().tick;
+        c.detail = "the real playback of this macro DIED at tick " + std::to_string(c.firstMismatchTick) + (real->killer.empty() ? std::string() : " (" + real->killer + ")") +
+                   (base.stoppedAtTick ? " while the silent replay gets past that tick" : " while the silent replay reaches the end of the level");
+=======
     if (real->end == TraceEnd::Died) {
         c.ok = false;
         c.firstMismatchTick = real->calls.empty() ? -1 : real->calls.back().tick;
         c.detail = "the real playback of this macro DIED at tick " + std::to_string(c.firstMismatchTick) + (real->killer.empty() ? std::string() : " (" + real->killer + ")") +
                    " while the silent replay reaches the end of the level";
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         return c;
     }
     const TickSeries ts = tickSeries(*real);
@@ -110,6 +132,10 @@ fw::OriginalCheck compareWithRealPlayback(const fw::BaselineRecord& base, const 
                 c.detail = b;
                 return c;
             }
+<<<<<<< HEAD
+            c.unsettled = base.stoppedAtTick && td.unsettled;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         }
         c.ok = false;
         c.firstMismatchTick = cmp.firstOver;

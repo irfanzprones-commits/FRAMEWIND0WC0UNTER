@@ -287,7 +287,12 @@ std::vector<uint8_t> serialize(const GdfwrFile& f, uint16_t macroVersion, uint16
     ByteWriter out;
     out.bytes(kMagic, 8);
     out.u16(f.header.formatVersion);
+<<<<<<< HEAD
+    const bool removed = std::any_of(f.macro.events.begin(), f.macro.events.end(), [](const Event& e) { return e.flags & EventFlag::Removed; });
+    out.u16(removed ? std::max(f.header.minReader, kRemovedReaderVersion) : f.header.minReader);
+=======
     out.u16(f.header.minReader);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     auto hp = headerPayload(f.header);
     out.u32(uint32_t(hp.size()));
     out.bytes(hp.data(), hp.size());
@@ -314,7 +319,11 @@ LoadResult parse(const uint8_t* data, size_t n) {
     if (n < 16 || !std::equal(kMagic, kMagic + 8, data)) return damaged("not a .gdfwr file");
     ByteReader r(data + 8, n - 8);
     uint16_t fmt = r.u16(), minReader = r.u16();
+<<<<<<< HEAD
+    if (minReader > kRemovedReaderVersion) {
+=======
     if (minReader > kFormatVersion) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         res.errorCode = std::string(code::LoadNeedsNewerMod);
         res.errorText = "This file needs a newer version of the mod.";
         return res;
@@ -328,7 +337,11 @@ LoadResult parse(const uint8_t* data, size_t n) {
     ByteReader hr(hp, hlen);
     GdfwrFile f;
     f.header.formatVersion = fmt;
+<<<<<<< HEAD
+    f.header.minReader = minReader == kRemovedReaderVersion ? kMinReaderVersion : minReader;   // serialize() raises it again when it is still needed
+=======
     f.header.minReader = minReader;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     if (!readHeader(hr, f.header)) return damaged("header");
 
     bool haveLevel = false, haveTime = false, haveMacro = false;
@@ -383,6 +396,52 @@ LoadResult parse(const uint8_t* data, size_t n) {
     return res;
 }
 
+<<<<<<< HEAD
+bool readFileSummary(const std::filesystem::path& path, FileSummary& out) {
+    out = FileSummary{};
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(path, ec);
+    std::ifstream in(path, std::ios::binary);
+    if (ec || !in) return false;
+    auto read = [&](std::vector<uint8_t>& b, size_t n) {
+        b.resize(n);
+        return bool(in.read(reinterpret_cast<char*>(b.data()), std::streamsize(n)));
+    };
+    std::vector<uint8_t> b;
+    if (!read(b, 16) || !std::equal(kMagic, kMagic + 8, b.begin())) return false;
+    const uint32_t hlen = ByteReader(b.data() + 12, 4).u32();
+    if (size_t(hlen) + 20 > size || !read(b, size_t(hlen) + 4)) return false;
+    if (ByteReader(b.data() + hlen, 4).u32() != crc32(b.data(), hlen)) return false;
+    Header h;
+    ByteReader hr(b.data(), hlen);
+    if (!readHeader(hr, h)) return false;
+    out.createdUtc = h.createdUtc;
+    for (uintmax_t pos = 16 + uintmax_t(hlen) + 4; pos + 14 <= size;) {
+        in.seekg(std::streamoff(pos));
+        if (!read(b, 10)) break;
+        const bool anal = std::equal(b.begin(), b.begin() + 4, "ANAL");
+        const uint16_t ver = ByteReader(b.data() + 4, 2).u16();
+        const uint32_t len = ByteReader(b.data() + 6, 4).u32();
+        if (uintmax_t(len) + 14 > size - pos) break;   // cut off
+        if (anal) {
+            AnalysisData a;
+            if (read(b, size_t(len) + 4) && ByteReader(b.data() + len, 4).u32() == crc32(b.data(), len)) {
+                ByteReader r(b.data(), len);
+                if (readAnal(r, a, ver)) {
+                    const auto& k = a.counters;
+                    out.windows = k.b1 + k.b2 + k.b3 + k.b4 + k.b5_6 + k.b7_10 + k.b11_24 + k.b25p + k.nPlus + k.clamp;
+                    out.stale = a.stale;
+                }
+            }
+            break;
+        }
+        pos += 14 + uintmax_t(len);
+    }
+    return true;
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 LevelMatch compareLevel(const LevelInfo& inFile, bool haveLoadedLevel, int64_t loadedId, uint64_t loadedHash) {
     if (!haveLoadedLevel) return LevelMatch::NoLevelLoaded;
     if (inFile.levelId != loadedId) return LevelMatch::Mismatch;

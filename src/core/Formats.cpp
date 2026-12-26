@@ -308,10 +308,19 @@ std::vector<uint8_t> exportGdr2(const GdfwrFile& f, int offset) {
 std::vector<std::string> exportLossList(const GdfwrFile& f) {
     std::vector<std::string> l;
     size_t dead = 0;
+<<<<<<< HEAD
+    auto fin = editableEvents(f.macro);
+    if (f.macro.events.size() > fin.size()) dead = f.macro.events.size() - fin.size();
+    const size_t removed = fin.size() - finalRunEvents(f.macro).size();
+    if (f.macro.segments.size() > f.macro.finalRun.spans.size() || dead)
+        l.push_back("Segments that are not in the final run and all dead branches (" + std::to_string(dead) + " events)");
+    if (removed) l.push_back("Removed clicks (" + std::to_string(removed) + " events)");
+=======
     auto fin = finalRunEvents(f.macro);
     if (f.macro.events.size() > fin.size()) dead = f.macro.events.size() - fin.size();
     if (f.macro.segments.size() > f.macro.finalRun.spans.size() || dead)
         l.push_back("Segments that are not in the final run and all dead branches (" + std::to_string(dead) + " events)");
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     l.push_back("Bookmarks and markers");
     l.push_back("Baseline and Analysis results");
     l.push_back("Edit history (only the edited ticks are written)");

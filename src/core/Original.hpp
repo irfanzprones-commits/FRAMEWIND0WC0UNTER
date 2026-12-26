@@ -29,6 +29,10 @@ inline constexpr int kTransientInputBefore = 8, kTransientInputAfter = 2;
 
 struct TransientDiff {
     bool only = false;                 // every difference found is a short settling difference (and there is at least one)
+<<<<<<< HEAD
+    bool unsettled = false;            // every rule holds except that the compared part ends too soon after the last difference
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     int ticks = 0, episodes = 0, first = -1, last = -1;
     float maxDy = 0.f, maxDvy = 0.f;
     std::string why;                   // when !only and there are differences: the first rule that was broken, in words
@@ -36,6 +40,12 @@ struct TransientDiff {
 // `sim` = the silent replay's samples, `real` = the real playback as one sample per tick, `inputs` = the macro's inputs (may be empty).
 TransientDiff classifyDifferences(std::vector<Sample> const& sim, TickSeries const& real, std::vector<fw::InputEvent> const& inputs, float eps = kTraceEpsilon);
 
+<<<<<<< HEAD
+// The tick at which a playback that ended as Died did so.
+int realDeathTick(const RealTrace& real);
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // Why a real playback is not usable as evidence for THIS macro on THIS level ("" = it is usable). A playback that DIED is usable (it contradicts the silent replay).
 std::string realPlaybackProblem(const RealTrace* real, uint64_t macroHash, int64_t levelId);
 

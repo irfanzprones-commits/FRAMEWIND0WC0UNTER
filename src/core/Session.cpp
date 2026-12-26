@@ -34,7 +34,11 @@ static bool inFinalRun(const Macro& m, const Event& e) {
     return false;
 }
 
+<<<<<<< HEAD
+std::vector<Event> editableEvents(const Macro& m) {
+=======
 std::vector<Event> finalRunEvents(const Macro& m) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     std::vector<Event> out;
     for (const auto& e : m.events) if (inFinalRun(m, e)) out.push_back(e);
     std::stable_sort(out.begin(), out.end(), [](const Event& a, const Event& b) {
@@ -46,6 +50,15 @@ std::vector<Event> finalRunEvents(const Macro& m) {
     return out;
 }
 
+<<<<<<< HEAD
+std::vector<Event> finalRunEvents(const Macro& m) {
+    std::vector<Event> out = editableEvents(m);
+    out.erase(std::remove_if(out.begin(), out.end(), [](const Event& e) { return e.flags & EventFlag::Removed; }), out.end());
+    return out;
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 bool tickStepLooksNormal(double delta, double timeWarp, double step) {
     // (not called "near": that is a macro in <windows.h>)
     auto closeTo = [&](double want) { return std::fabs(delta - want) <= want * 2e-3 + 1e-9; };
@@ -237,9 +250,64 @@ EditOutcome moveEvent(Macro& m, uint32_t seq, int newTick) {
     return {true, ""};
 }
 
+<<<<<<< HEAD
+EditOutcome removeClick(Macro& m, uint32_t seq) {
+    const auto fin = finalRunEvents(m);
+    const auto it = std::find_if(fin.begin(), fin.end(), [&](const Event& e) { return e.seq == seq; });
+    if (it == fin.end()) return {false, "Only a click of the final run can be removed."};
+    if (!validateEvents(fin).ok) return {false, "The press / release order of this macro is invalid."};
+    std::vector<uint32_t> mine;   // this player's events, in order: press, release, press, release, ...
+    size_t pos = 0;
+    for (const auto& e : fin) {
+        if (e.player != it->player) continue;
+        if (e.seq == seq) pos = mine.size();
+        mine.push_back(e.seq);
+    }
+    const size_t press = pos - pos % 2;
+    Event* p = findEvent(m, mine[press]);
+    Event* r = press + 1 < mine.size() ? findEvent(m, mine[press + 1]) : nullptr;
+    if (!p) return {false, "Unknown event."};
+    if (r) { p->partner = int32_t(r->seq); r->partner = int32_t(p->seq); }   // restoreEvent finds the pair by this
+    else p->partner = -1;
+    for (Event* e : {p, r}) {
+        if (!e) continue;
+        e->flags |= EventFlag::Removed | EventFlag::Edited;
+        if (auto* rec = findEdit(m, e->seq)) rec->newTick = -1;
+        else m.edits.push_back({e->seq, e->tick, -1});
+    }
+    m.macroHash = computeMacroHash(m);
+    return {true, ""};
+}
+
+// Brings a removed click back, both halves at their recorded ticks. Refused when a neighbour was moved into its place meanwhile.
+static EditOutcome restoreRemoved(Macro& m, Event& e) {
+    Event* other = e.partner >= 0 ? findEvent(m, uint32_t(e.partner)) : nullptr;
+    if (other && !(other->flags & EventFlag::Removed)) other = nullptr;
+    const std::vector<Event> eventsBefore = m.events;
+    const std::vector<EditRecord> editsBefore = m.edits;
+    for (Event* x : {&e, other}) {
+        if (!x) continue;
+        x->flags &= uint8_t(~EventFlag::Removed);
+        setEdited(m, *x, x->tick);
+    }
+    if (!validateEvents(finalRunEvents(m)).ok) {
+        m.events = eventsBefore;
+        m.edits = editsBefore;
+        return {false, "Restoring this click would break the order; restore its neighbour first."};
+    }
+    m.macroHash = computeMacroHash(m);
+    return {true, ""};
+}
+
 EditOutcome restoreEvent(Macro& m, uint32_t seq) {
     Event* e = findEvent(m, seq);
     if (!e) return {false, "Unknown event."};
+    if (e->flags & EventFlag::Removed) return restoreRemoved(m, *e);
+=======
+EditOutcome restoreEvent(Macro& m, uint32_t seq) {
+    Event* e = findEvent(m, seq);
+    if (!e) return {false, "Unknown event."};
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     int prev = e->editedTick;
     setEdited(m, *e, e->tick);
     if (!validateEvents(finalRunEvents(m)).ok) {
@@ -251,7 +319,11 @@ EditOutcome restoreEvent(Macro& m, uint32_t seq) {
 }
 
 void restoreAll(Macro& m) {
+<<<<<<< HEAD
+    for (auto& e : m.events) { e.editedTick = e.tick; e.flags &= uint8_t(~(EventFlag::Edited | EventFlag::Removed)); }
+=======
     for (auto& e : m.events) { e.editedTick = e.tick; e.flags &= uint8_t(~EventFlag::Edited); }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     m.edits.clear();
     m.macroHash = computeMacroHash(m);
 }

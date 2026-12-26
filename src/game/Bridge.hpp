@@ -98,11 +98,14 @@ StepProbe calibrateStepper(PlayLayer* pl);
 // v0.4.6: it does NOT count as an attempt (see resetLevelNoAttempt).
 void restartForSim(PlayLayer* pl);
 
+<<<<<<< HEAD
+=======
 // v0.4.17 (Use Practice Mode): restart for a simulation run from a snapshot (a CheckpointObject made in an earlier silent run at the start of `tick`): a full
 // restart as in restartForSim, then the game's own Practice Mode reset loads the snapshot. The level must be in Practice Mode. m_checkpointArray must be the
 // analysis's own empty one (the person's is set aside, see FwJob.hpp CheckpointShelf); it is empty again afterwards. false = the game is not at `tick` now.
 bool loadSnapshotForSim(PlayLayer* pl, CheckpointObject* cp, int tick);
 
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // v0.4.6: THE ATTEMPT COUNTERS. The game counts an attempt for every restart of the level. The silent replay restarts the level once per trial (restartForSim) and an
 // analysis ends with one more restart (GameLock::release), so an Analyze of 300 trials added 300 attempts: the "Attempt N" of the level and the total that is saved.
 // [BINDING, optional] PlayLayer::m_attempts and GJGameLevel::m_attempts. An SDK without them (or with a type that cannot be read / written) compiles to "nothing to keep".
@@ -116,6 +119,12 @@ void writeAttempts(PlayLayer* pl, const AttemptCounters& c);   // writes the cou
 // the one that shows the level to the user: the counters are first set one restart below, so the game's own count lands on the old number and the level's "Attempt N"
 // text reads N, as it did before the analysis. (How much one restart adds is measured on the restarts before it; when it is not known the text may read N + 1.)
 void resetLevelNoAttempt(PlayLayer* pl, bool leaveReady = false);
+<<<<<<< HEAD
+// v0.4.17: a restart from the game's checkpoint `cp`, which was made at the start of `tick`. Needs Practice Mode. It does not count as an attempt and leaves the
+// game's checkpoint list empty. false = there is no such list, Practice Mode is off, or the level clock is not at `tick` afterwards.
+bool loadSnapshotForSim(PlayLayer* pl, CheckpointObject* cp, int tick);
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // v0.3.7: puts Practice Mode into the state that State::cfg asks for during the silent replay (see SilentCfg::practiceOff). The level must be restarted after it.
 void applySilentPractice(PlayLayer* pl);
 // One line of facts about the simulated game, for the failure report: "x 0 -> 44, end portal x 4000, started 1, paused 0 ...".

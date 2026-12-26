@@ -40,12 +40,21 @@ struct EnvironmentInfo {
 struct TrialRequest {
     uint64_t id = 0;                                   // the same id on every call that continues a run that answered `pending`
     const std::vector<InputEvent>* inputs = nullptr;   // the COMPLETE input list of this trial, in application order
+<<<<<<< HEAD
+    // Snapshot tier (v0.4.17, PracticeStart.hpp). 0 = from the level start (tier L0, the reference). > 0 = from the snapshot an earlier run of the same simulator made at that
+    // tick: the report then covers the ticks from startTick on only (route events included), and ticksSimulated counts those only. No such snapshot = Invalid.
+    int startTick = 0;
+    std::vector<int> captureTicks;                     // make a snapshot of the state at the start of each of these ticks (those made are listed in capturedTicks)
+    bool fromLevelStart = false;                       // this run is a reference (the baseline): a tier must pass it through unchanged
+    bool wantEndState = false;                         // also report TrialReport::endState
+=======
     int startTick = 0;                                 // 0 = from the level start (tier L0). > 0: from the snapshot that an earlier run made at this tick
                                                        // (PracticeStart.hpp); hashes, samples, route and physics hashes then begin at this tick
     // v0.4.17 (Use Practice Mode, PracticeStart.hpp):
     std::vector<int> captureTicks;                     // make a snapshot at the START of each of these ticks (TrialReport::capturedTicks says which were made)
     bool fromLevelStart = false;                       // this run must be a run from 0% whatever else is possible (the baseline)
     bool wantEndState = false;                         // report the state hash after the last step (TrialReport::endState)
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     // v0.4.7, the unchanged prefix. Every tick BEFORE `prefixSafeUntilTick` gets exactly the inputs of the baseline, so the run is the baseline's up to there (the game is
     // deterministic and the baseline was proven to repeat itself). The simulator may then skip the checks that can only have the baseline's answer (the level end, the route
     // snapshot) for those ticks, and take the route events of the prefix from `prefixRoute` (the baseline's route). It still steps every tick: this is NOT a snapshot tier.
@@ -80,12 +89,20 @@ struct TrialReport {
     int physFrom = -1;                                 // the first tick of physHashes
     std::vector<uint64_t> physHashes;                  // physHashes[t - physFrom] for the requested ticks the run reached
     uint64_t finalHash = 0;                            // state hash at the start of the last simulated tick
+<<<<<<< HEAD
+    uint64_t endState = 0;                             // wantEndState: a hash of the state AFTER the last step
+    std::vector<int> capturedTicks;                    // the ticks of captureTicks at which a snapshot was made
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     std::string endVia;                                // how the end of the level was recognised (log text)
     std::string invalidWhy;
     int invalidTick = -1;
     int ticksSimulated = 0;                            // cost accounting
+<<<<<<< HEAD
+=======
     std::vector<int> capturedTicks;                    // TrialRequest::captureTicks: the snapshots that were made
     uint64_t endState = 0;                             // TrialRequest::wantEndState
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 };
 
 class ISimulator {

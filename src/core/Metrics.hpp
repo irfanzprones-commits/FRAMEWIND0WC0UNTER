@@ -49,6 +49,11 @@ float ringOpacity(float age, float hold, float fade);
 inline constexpr int kRingMaxWindow = 24;
 struct RingLook { bool counted = false, visible = false, sound = false; };
 RingLook ringLook(const ReplayRing& r);
+<<<<<<< HEAD
+// The text of a ring: the window ("3", "13+"), "?" when there is no number, "-" for a release that is never shown.
+std::string ringLabel(const ReplayRing& r);
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
 // v0.3.1: per-label playback speed, stored as a percentage of the original sound speed.
 inline constexpr int kPitchMinPercent = 10, kPitchMaxPercent = 400;

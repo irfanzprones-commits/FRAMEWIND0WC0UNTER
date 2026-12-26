@@ -119,6 +119,14 @@ RingLook ringLook(const ReplayRing& r) {
     return look;
 }
 
+<<<<<<< HEAD
+std::string ringLabel(const ReplayRing& r) {
+    if (r.known) return std::to_string(r.window) + (r.plus ? "+" : "");
+    return r.insensitive ? "-" : "?";
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 int defaultRingPitchPercent(ReplayBucket b) {
     // HUD order: 25+, 13-24, 9-12, 7-8, 5-6, 4, 3, 2, 1.
     static constexpr int pitches[] = {200, 180, 160, 140, 120, 100, 80, 60, 40};

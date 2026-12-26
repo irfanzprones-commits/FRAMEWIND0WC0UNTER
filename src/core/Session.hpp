@@ -13,6 +13,11 @@ bool computeFinalRun(Macro& m, int endSegment, bool partial, std::vector<Warning
 
 // Events of the final run sorted by (editedTick, junction events first, seq). Uses edited ticks.
 std::vector<Event> finalRunEvents(const Macro& m);
+<<<<<<< HEAD
+// The same, with the events the click editor removed (EventFlag::Removed) still in their places: what the editor lists.
+std::vector<Event> editableEvents(const Macro& m);
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // Does one physics step last 1/240 s of level time (the TPS is unchanged)? A time-warp trigger scales the level time per step, so
 // the step is also accepted when it equals step * timeWarp or step / timeWarp. The tolerance is relative (0.2 %), not 1e-6 s:
 // a recording must not be marked "TPS changed" by float noise, a lag spike or a time warp.
@@ -51,7 +56,14 @@ struct EditOutcome {
     std::string error;
 };
 EditOutcome moveEvent(Macro& m, uint32_t seq, int newTick);  // moves the same-tick group together
+<<<<<<< HEAD
+EditOutcome restoreEvent(Macro& m, uint32_t seq);   // a removed click comes back whole (press and release, at their recorded ticks)
+// v0.5.0: takes a press AND its release out of the macro (either one of the two may be named). A last press without a release goes alone.
+// The per-player press / release order stays valid.
+EditOutcome removeClick(Macro& m, uint32_t seq);
+=======
 EditOutcome restoreEvent(Macro& m, uint32_t seq);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 void restoreAll(Macro& m);
 // After ANY edit: NOT_VERIFIED, baseline deleted, saved analysis STALE, edit status updated (3.5).
 void applyEditSideEffects(GdfwrFile& f);

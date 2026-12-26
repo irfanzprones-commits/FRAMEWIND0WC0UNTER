@@ -18,6 +18,10 @@ namespace gdfwr::fw {
 struct EngineOptions {
     SearchOptions search;
     BaselineOptions baseline;
+<<<<<<< HEAD
+    bool baselineOnly = false;       // v0.5.0 (Verify): stop once the baseline gate has passed or refused; nothing is measured
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     bool pruneDead = true;
     int canaryEvery = 40;            // 0 = never
     uint64_t maxTrials = 0;          // 0 = unlimited. When reached, the run stops and says so; the unfinished window is Unknown.
@@ -77,9 +81,14 @@ public:
 
     // Earlier results of the SAME macro against the SAME baseline with the SAME settings are kept and not measured again (checked after the baseline).
     void resumeFrom(ResultStore previous);
+<<<<<<< HEAD
+    // v0.4.17: the windows of an earlier result for inputs OUTSIDE [firstInput, lastInput] stay in this result, when it is of the same measurement (checked like resumeFrom).
+    void keepOutsideRange(ResultStore previous) { outside_ = std::move(previous); }
+=======
     // v0.4.17: the windows of an earlier result of the same measurement for inputs OUTSIDE [firstInput, lastInput] stay in this one, so that measuring a
     // section does not throw the rest of a result away.
     void keepOutsideRange(ResultStore previous);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
     bool step();                      // at most one runTrial() call; true while there is more to do
     void run() { while (step()) {} }
@@ -120,6 +129,10 @@ private:
     bool inRange(size_t index) const { return int(index) >= opt_.firstInput && (opt_.lastInput < 0 || int(index) <= opt_.lastInput); }
     uint64_t nextId() { return ++idCounter_; }
     std::string validateInputs() const;
+<<<<<<< HEAD
+    bool sameMeasurement(const ResultStore& other) const;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
     ISimulator& sim_;
     std::vector<InputEvent> inputs_;
@@ -145,7 +158,12 @@ private:
     size_t searchPos_ = 0;
     std::unique_ptr<InputSearch> search_;
     std::set<size_t> resumedInputs_;
+<<<<<<< HEAD
+    std::optional<ResultStore> resume_;
+    std::optional<ResultStore> outside_;       // keepOutsideRange
+=======
     std::optional<ResultStore> resume_, carry_;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
     size_t gridVerified_ = 0;                   // grid rows made before the last good canary
     int gridLastChanged_ = 0;

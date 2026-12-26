@@ -6,6 +6,10 @@
 
 #include "Hidden.hpp"
 #include "analysis/Route.hpp"
+<<<<<<< HEAD
+#include "core/Util.hpp"
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
 using namespace geode::prelude;
 
@@ -75,6 +79,9 @@ gdfwr::fw::EnvironmentInfo RealEngineSimulator::environment() {
     return m_env;
 }
 
+<<<<<<< HEAD
+void RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
+=======
 // v0.4.17: a checkpoint can stand in for the start of the level only where nothing has to happen at a restart that a Practice Mode reset would not do.
 bool RealEngineSimulator::canSnapshot() const {
     auto const& S = State::get();
@@ -82,6 +89,7 @@ bool RealEngineSimulator::canSnapshot() const {
 }
 
 bool RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     auto& S = State::get();
     m_a = Active{};
     m_a.on = true;
@@ -90,6 +98,28 @@ bool RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
     S.simCalls = SimCallStats{};
     // exactly what the old silent run did to start from the level start
     m_pl->removeAllCheckpoints();
+<<<<<<< HEAD
+    restartForSim(m_pl);                      // level from the start; S.sim and the "level ended" flags are cleared
+    syncHold(m_pl, Hold{0, 0});
+    m_a.prev = routeSnapshot(m_pl);
+    m_a.lastPost = m_a.prev;
+    // v0.4.17: a run from a snapshot. The inputs before it are part of the snapshot; the route before it is the baseline's and is not repeated here.
+    if (rq.startTick > 0) {
+        auto it = m_snapshots.find(rq.startTick);
+        S.feed = SimFeed{};
+        if (framed() || it == m_snapshots.end() || !loadSnapshotForSim(m_pl, it->second.data(), rq.startTick)) {
+            m_a.rep.end = gdfwr::fw::Termination::Invalid;
+            m_a.rep.invalidTick = rq.startTick;
+            m_a.rep.invalidWhy = "the checkpoint at tick " + std::to_string(rq.startTick) + " could not be loaded";
+            return;
+        }
+        m_a.t = rq.startTick;
+        while (m_a.next < rq.inputs->size() && (*rq.inputs)[m_a.next].tick < rq.startTick) m_a.next++;
+        m_a.prev = routeSnapshot(m_pl);
+        m_a.lastPost = m_a.prev;
+        return;
+    }
+=======
     if (!rq.captureTicks.empty()) m_snaps.clear();
     if (rq.startTick > 0) {
         auto it = m_snaps.find(rq.startTick);
@@ -102,6 +132,7 @@ bool RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
     }
     m_a.prev = routeSnapshot(m_pl);
     m_a.lastPost = m_a.prev;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     // v0.4.9: in the display-frame mode the inputs are applied from INSIDE the game's loop (the processCommands hook), as a real playback does
     S.feed = SimFeed{};
     m_a.framed = framed();
@@ -112,7 +143,11 @@ bool RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
     // The route begins with the mode each player STARTS in (tick -1). Without it the mode of an input that comes before the first portal could not be told: a level can
     // start in any mode, and a cube must never be assumed. Every run of a level starts the same way, so the line is the same in all of them.
     for (int i = 0; i < 2; i++) {
+<<<<<<< HEAD
+        if (!m_a.prev.p[i].present) continue;
+=======
         if (rq.startTick > 0 || !m_a.prev.p[i].present) continue;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         gdfwr::fw::RouteEvent ev;
         ev.player = uint8_t(i);
         ev.kind = gdfwr::fw::RouteKind::Mode;
@@ -120,7 +155,10 @@ bool RealEngineSimulator::startRun(gdfwr::fw::TrialRequest const& rq) {
         ev.tick = -1;
         m_a.rep.route.push_back(ev);
     }
+<<<<<<< HEAD
+=======
     return true;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 }
 
 // Route events = the CHANGES between the snapshot before this tick and the one after it, in a fixed order, so the order is comparable between runs.
@@ -156,12 +194,21 @@ gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const
     // A run that ended inside its unchanged prefix (it should not: the baseline lived through it) still reports the route of the ticks it did run.
     if (m_a.prefix > 0 && !m_a.prefixDone && rq.prefixRoute)
         for (auto const& ev : *rq.prefixRoute) if (ev.tick >= 0 && ev.tick < m_a.prefix && ev.tick <= m_a.rep.endTick) m_a.rep.route.push_back(ev);
+<<<<<<< HEAD
+    if (rq.wantEndState && m_a.rep.end != gdfwr::fw::Termination::Invalid) m_a.rep.endState = endStateHash();
+    gdfwr::fw::TrialReport r = std::move(m_a.rep);
+    m_a = Active{};
+    S.feed = SimFeed{};   // v0.4.9
+    // a run that kept a full trace (a baseline replay or a canary) is the one the comparison with the real playback is about
+    if (rq.wantTrace && rq.toCompletion) {
+=======
     gdfwr::fw::TrialReport r = std::move(m_a.rep);
     if (rq.wantEndState) r.endState = stateHash(m_pl);
     m_a = Active{};
     S.feed = SimFeed{};   // v0.4.9
     // a run that kept a full trace (a baseline replay or a canary) is the one the comparison with the real playback is about
     if (rq.wantTrace && rq.toCompletion && rq.startTick == 0) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         m_facts.samples = r.samples;
         m_facts.died = r.end == gdfwr::fw::Termination::Died;
         m_facts.deathTick = r.deathTick;
@@ -176,6 +223,26 @@ gdfwr::fw::TrialReport RealEngineSimulator::finish(gdfwr::fw::TrialRequest const
     return r;
 }
 
+<<<<<<< HEAD
+// v0.4.17: what two runs that are the same must agree on after their last step: the state hash and what the hash does not cover (rotation, hit box, vehicle).
+uint64_t RealEngineSimulator::endStateHash() const {
+    const auto s = sampleOf(m_pl, false);
+    uint64_t h = stateHash(m_pl);
+    for (float v : {s.x1, s.y1, s.vy1, s.x2, s.y2, s.vy2, s.rot1, s.rw1, s.rh1}) h = gdfwr::hashPod(h, v);
+    return gdfwr::hashPod(h, s.mode1);
+}
+
+// v0.4.17 [BINDING] PlayLayer::createCheckpoint. Only in Practice Mode: without it the game cannot load what is made here.
+void RealEngineSimulator::captureSnapshot(int tick) {
+    if (!m_pl->m_isPracticeMode) return;
+    if (auto* cp = m_pl->createCheckpoint()) {
+        m_snapshots[tick] = cp;
+        m_a.rep.capturedTicks.push_back(tick);
+    }
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 bool RealEngineSimulator::canFrame() const {
     auto& S = State::get();
     return !S.frameShape.empty() && S.stepMode == StepMode::Update && S.stepOwnClock && m_probe.moved;
@@ -242,6 +309,23 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
     using gdfwr::fw::Termination;
     auto& S = State::get();
     if (!m_a.on || m_a.id != rq.id) {                  // a new request (an abandoned run is simply forgotten)
+<<<<<<< HEAD
+        if (rq.startTick < 0 || !rq.inputs) {
+            gdfwr::fw::TrialReport bad;
+            bad.end = Termination::Invalid;
+            bad.invalidWhy = "the request has no inputs or a negative start tick";
+            return bad;
+        }
+        if (!rq.captureTicks.empty()) m_snapshots.clear();   // a new set replaces the old one
+        startRun(rq);
+        if (m_a.rep.end == Termination::Invalid) {
+            gdfwr::fw::TrialReport bad = std::move(m_a.rep);
+            m_a = Active{};
+            return bad;
+        }
+        // v0.4.7: a hint is only used when the baseline's route is there to take over; the hint is never trusted beyond what the request carries
+        if (rq.prefixRoute && rq.prefixSafeUntilTick > 0) m_a.prefix = rq.prefixSafeUntilTick;
+=======
         if (!rq.inputs || !startRun(rq)) {
             gdfwr::fw::TrialReport bad;
             bad.end = Termination::Invalid;
@@ -250,6 +334,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
         }
         // v0.4.7: a hint is only used when the baseline's route is there to take over; the hint is never trusted beyond what the request carries
         if (rq.startTick == 0 && rq.prefixRoute && rq.prefixSafeUntilTick > 0) m_a.prefix = rq.prefixSafeUntilTick;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     }
     Active& A = m_a;
     gdfwr::fw::TrialReport& rep = A.rep;
@@ -308,6 +393,12 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
             if (A.equalRun >= rq.rejoinTicks) { rep.end = Termination::Rejoined; rep.rejoinStart = A.equalStart; return finish(rq); }
         }
 
+<<<<<<< HEAD
+        if (!A.framed && std::find(rq.captureTicks.begin(), rq.captureTicks.end(), t) != rq.captureTicks.end()) captureSnapshot(t);   // before the inputs of the tick
+
+        // ---- the inputs of tick t, through the call the real playback uses, then exactly one physics step ----
+        if (!A.framed) {   // (display-frame mode: the hook applied them inside the frame, before the step of this tick)
+=======
         // ---- the inputs of tick t, through the call the real playback uses, then exactly one physics step ----
         if (!A.framed) {   // (display-frame mode: the hook applied them inside the frame, before the step of this tick)
             // v0.4.17: a snapshot of the state at the START of this tick, before its inputs
@@ -317,6 +408,7 @@ gdfwr::fw::TrialReport RealEngineSimulator::runTrial(gdfwr::fw::TrialRequest con
                     rep.capturedTicks.push_back(t);
                 }
             }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             while (A.next < in.size() && in[A.next].tick <= t) {
                 auto const& e = in[A.next++];
                 OwnButton own;   // v0.4.5: the macro's own input: the handleButton hook lets it through and drops every other button change while the game is ours

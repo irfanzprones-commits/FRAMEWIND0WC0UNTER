@@ -55,7 +55,10 @@ Engine::Engine(ISimulator& sim, std::vector<InputEvent> inputs, EngineOptions op
 }
 
 void Engine::resumeFrom(ResultStore previous) { resume_ = std::move(previous); }
+<<<<<<< HEAD
+=======
 void Engine::keepOutsideRange(ResultStore previous) { carry_ = std::move(previous); }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
 std::string Engine::validateInputs() const {
     bool held[2] = {false, false};
@@ -157,10 +160,17 @@ bool Engine::planDead() {
         const uint32_t rseq = c.release == kNoInput ? pseq : inputs_[c.release].seq;
         const int first = inputs_[c.press].tick;
         const int last = c.release == kNoInput ? first : inputs_[c.release].tick;
+<<<<<<< HEAD
+        probe_ = std::make_unique<DeadProbe>(*baseline_, withoutSeqs(current_, pseq, rseq), first, last, opt_.search);
+    }
+    probe_->fillRequest(pending_.rq);
+    pending_.rq.fromLevelStart = false;           // the request object is reused: the baseline set it
+=======
         pending_.rq = TrialRequest{};
         probe_ = std::make_unique<DeadProbe>(*baseline_, withoutSeqs(current_, pseq, rseq), first, last, opt_.search);
     }
     probe_->fillRequest(pending_.rq);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     pending_.rq.id = nextId();
     pending_.role = Role::DeadProbe;
     pending_.has = true;
@@ -208,7 +218,11 @@ void Engine::prepareSearch() {
         todo_.push_back(i);
     }
     // earlier results of the same measurement are kept
+<<<<<<< HEAD
+    if (resume_ && sameMeasurement(*resume_)) {
+=======
     if (resume_ && resume_->inputs == inputs_ && resume_->header.baselineDigest == baseline_->digest() && resume_->header.options == store_.header.options) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         int kept = 0;
         for (const auto& r : resume_->records) {
             if (r.input >= inputs_.size() || !inRange(r.input)) continue;
@@ -219,6 +233,12 @@ void Engine::prepareSearch() {
         }
         if (kept) store_.notes.push_back(std::to_string(kept) + " windows were taken over from an earlier run of the same measurement.");
     }
+<<<<<<< HEAD
+    // v0.4.17: what an earlier result of the same measurement says about the inputs this run does not look at
+    if (outside_ && sameMeasurement(*outside_))
+        for (const auto& r : outside_->records)
+            if (r.input < inputs_.size() && !inRange(r.input)) store_.records.push_back(r);
+=======
     if (carry_ && carry_->inputs == inputs_ && carry_->header.baselineDigest == baseline_->digest() && carry_->header.options == store_.header.options) {
         int kept = 0;
         for (const auto& r : carry_->records) {
@@ -228,6 +248,7 @@ void Engine::prepareSearch() {
         }
         if (kept) store_.notes.push_back(std::to_string(kept) + " windows outside the measured section were kept from the earlier result.");
     }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     // dead clicks need no search
     for (size_t i : todo_) {
         if (!deadSeqs_.count(inputs_[i].seq)) continue;
@@ -245,6 +266,13 @@ void Engine::prepareSearch() {
     }
 }
 
+<<<<<<< HEAD
+bool Engine::sameMeasurement(const ResultStore& other) const {
+    return other.inputs == inputs_ && other.header.baselineDigest == baseline_->digest() && other.header.options == store_.header.options;
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 bool Engine::planSearch() {
     if (!searchPrepared_) prepareSearch();
     for (;;) {
@@ -272,8 +300,13 @@ bool Engine::planSearch() {
         }
         pending_.q = *q;
         pending_.inputs = search_->trialInputs(*q);
+<<<<<<< HEAD
+        search_->fillRequest(pending_.rq, *q, pending_.inputs);
+        pending_.rq.fromLevelStart = false;       // the request object is reused: the baseline set it
+=======
         pending_.rq = TrialRequest{};
         search_->fillRequest(pending_.rq, *q, pending_.inputs);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         pending_.rq.id = nextId();
         pending_.role = Role::Search;
         pending_.has = true;
@@ -409,6 +442,10 @@ void Engine::dispatch(TrialReport rep) {
             h.originalCheck = originalKindName(baseline_->original.kind);
             h.originalTicksCompared = baseline_->original.ticksCompared;
             h.levelEndVia = baseline_->endVia;
+<<<<<<< HEAD
+            if (opt_.baselineOnly) { finishRun(); return; }
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             // nothing may run for long past the level end: the level ends where it ends, shifted inputs move it by a few ticks at most
             opt_.search.hardLimitTick = baseline_->endTick + 2 * kTps;
             opt_.baseline.hardLimitTick = opt_.search.hardLimitTick;
@@ -546,7 +583,11 @@ Progress Engine::progress() const {
         case Phase::Baseline:
             p.done = builder_ ? size_t(builder_->replaysDone()) : 0;
             p.total = size_t(std::max(2, opt_.baseline.replays));
+<<<<<<< HEAD
+            p.text = "Replaying the " + opt_.baseline.subject + " (" + std::to_string(std::min(p.done + 1, p.total)) + " of " + std::to_string(p.total) + ")";
+=======
             p.text = "Replaying the unchanged macro (" + std::to_string(std::min(p.done + 1, p.total)) + " of " + std::to_string(p.total) + ")";
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             break;
         case Phase::Dead:
             p.done = deadIdx_;

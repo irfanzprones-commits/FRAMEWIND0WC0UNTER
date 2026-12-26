@@ -3,8 +3,13 @@
 // trial is judged (death / route / rejoin / horizon) is src/analysis/Judge.hpp, so it can be tested without a game.
 //
 // What this adapter does NOT do, on purpose (docs/ANALYSIS_STATUS.md):
+<<<<<<< HEAD
+//  - no snapshot tier of its own accord: a trial starts from the level start (tier L0, the reference) unless the request names a snapshot (v0.4.17). This adapter only
+//    makes and loads the game's Practice Mode checkpoints; whether one is equal to tier L0 is proven by analysis/PracticeStart.hpp.
+=======
 //  - no snapshot / checkpoint tier of its own accord: a run starts from the level start (tier L0, the reference) unless the request asks for a snapshot
 //    (TrialRequest::startTick, v0.4.17 Use Practice Mode). Proving such a run equal to tier L0 before it is believed is analysis/PracticeStart.hpp's job.
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 //  - no fake or estimated verdict of any kind: a trial that cannot be run exactly (a step that was not one 1/240 s physics step) is reported INVALID.
 //  - no hooks that are not already in the mod: the route signature sees the player-state transitions only (see EnvironmentInfo::routeCoverage).
 #pragma once
@@ -61,9 +66,16 @@ private:
         size_t shapeIdx = 0;             // the next group of State::frameShape
         RouteSnapshot lastPost;          // the route snapshot after the last tick that was read
     };
+<<<<<<< HEAD
+    void startRun(gdfwr::fw::TrialRequest const& rq);
+    gdfwr::fw::TrialReport finish(gdfwr::fw::TrialRequest const& rq);
+    uint64_t endStateHash() const;                   // v0.4.17: TrialReport::endState
+    void captureSnapshot(int tick);                  // v0.4.17
+=======
     bool startRun(gdfwr::fw::TrialRequest const& rq);   // false = the snapshot the request starts from could not be loaded
     bool canSnapshot() const;
     gdfwr::fw::TrialReport finish(gdfwr::fw::TrialRequest const& rq);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     void noteRoute(int tick, RouteSnapshot const& cur);
     void applyGameClock();   // v0.4.13
     bool stepNextFrame(gdfwr::fw::TrialRequest const& rq, int t);   // v0.4.9: false = the run is over (rep filled: Invalid)
@@ -77,9 +89,15 @@ private:
     double m_deadlineMs = 0.0;
     int m_sliceTicks = 0;
     SilentRunFacts m_facts;
+<<<<<<< HEAD
+    std::map<int, geode::Ref<CheckpointObject>> m_snapshots;   // v0.4.17: by tick; Ref keeps them alive across frames
+    bool m_wantFrames = false;   // v0.4.9
+    bool m_gameClock = false;    // v0.4.13
+=======
     bool m_wantFrames = false;   // v0.4.9
     bool m_gameClock = false;    // v0.4.13
     std::map<int, geode::Ref<CheckpointObject>> m_snaps;   // v0.4.17: by the tick at whose start they were made
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 };
 
 }  // namespace gdfwr::game

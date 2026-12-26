@@ -99,7 +99,14 @@ void CheckpointShelf::putBack() {
 FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings) : m_pl(pl), m_file(std::move(file)), m_set(std::move(settings)) {
     m_practice = readPracticeStart(pl);               // v0.4.17: before anything touches the checkpoints
     // Use Practice Mode: the silent replay runs in Practice Mode whatever "silent-practice-off" says (without it the game has no checkpoints to load)
+<<<<<<< HEAD
+    if (m_practice.wanted) m_shelf.take(pl);
+    // Verify (v0.5.0) is the baseline gate only, and that runs from 0%: it sets the person's checkpoints aside as above but does not use Practice Mode
+    if (m_set.engine.baselineOnly) m_practice = {};
+    else if (m_practice.wanted) State::get().practiceForced = true;
+=======
     if (m_practice.wanted) { m_shelf.take(pl); State::get().practiceForced = true; }
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     m_lock = std::make_unique<GameLock>(pl);          // also closes the pause menu: a paused game does not run
     if (m_set.hideWorld) hideWorld();
     m_sim = std::make_unique<RealEngineSimulator>(pl);
@@ -154,6 +161,10 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
     h.macroHash = m_file.macro.macroHash;
     m_opt = std::move(opt);
     m_header = std::move(h);
+<<<<<<< HEAD
+    m_verifyStop = m_opt.baseline.stopTick;
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     planFrames();   // v0.4.9
     m_engine = makeEngine();
 }
@@ -170,7 +181,11 @@ std::unique_ptr<gdfwr::fw::Engine> FwAnalysisJob::makeEngine() {
     if (m_practice.active && m_file.fw) e->keepOutsideRange(*m_file.fw);   // the windows before the checkpoint stay, where they are of the same measurement
     // v0.4.8 (save point): an earlier run of this macro that was stopped (Save point, Cancel, a budget) is where this one starts. The engine takes over the windows it finished
     // when the measurement is the same (same inputs, same baseline, same options) and measures everything else again; a complete result is never continued, it is replaced.
+<<<<<<< HEAD
+    if (!m_opt.baselineOnly && m_file.fw && !m_file.fw->complete) {
+=======
     if (m_file.fw && !m_file.fw->complete) {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         m_resumedWindows = 0;
         for (auto const& r : m_file.fw->records)
             if (r.status == gdfwr::fw::Status::Exact || r.status == gdfwr::fw::Status::AtLeast) m_resumedWindows++;
@@ -189,7 +204,12 @@ void FwAnalysisJob::planFrames() {
     S.frameMode = false;
     if (m_set.frameShape == "off" || !m_set.tracePlayback) return;
     if (!gdfwr::realPlaybackProblem(&S.trace, m_macroHash, m_file.level.levelId).empty()) return;   // no usable real playback of THIS macro: nothing to copy
+<<<<<<< HEAD
+    // a real death is handled by the probe, not by this (v0.5.0: a Verify compares only up to its stop tick, so a death behind it does not matter)
+    if (S.trace.end == gdfwr::TraceEnd::Died && !(m_opt.baselineOnly && gdfwr::realDeathTick(S.trace) > m_opt.baseline.stopTick)) return;
+=======
     if (S.trace.end == gdfwr::TraceEnd::Died) return;                                              // a real death is handled by the probe, not by this
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     S.frameShape = gdfwr::frameShapeOf(S.trace);
     S.frameDefault = gdfwr::frameShapeDefault(S.frameShape);
     m_sim->useFrameShape(m_set.frameShape == "always", true);
@@ -266,7 +286,11 @@ bool FwAnalysisJob::pump(double budgetMs) {
     for (;;) {
         if (!m_engine->step()) {
             if (retryWithoutPractice()) { m_sim->setSliceDeadline(until); if (nowMs() >= until) break; continue; }   // the new simulator has no time limit of its own yet
+<<<<<<< HEAD
+            if (retryUnsettled() || retryWithFrames()) { if (nowMs() >= until) break; continue; }   // v0.4.9
+=======
             if (retryWithFrames()) { if (nowMs() >= until) break; continue; }   // v0.4.9
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             finalize();
             return true;
         }
@@ -276,6 +300,27 @@ bool FwAnalysisJob::pump(double budgetMs) {
     return false;
 }
 
+<<<<<<< HEAD
+// v0.5.0. The settling rule of the real-playback check (core/Original.hpp) wants to see the two runs equal again for a while after a difference. A Verify that
+// stops at the next click may not have that many ticks left; it then runs that much further, ONCE, under the same rule. Analyze, which runs to the end, has them.
+bool FwAnalysisJob::retryUnsettled() {
+    if (!m_opt.baselineOnly || m_extended || m_cancelled || !m_engine || m_opt.baseline.stopTick == INT_MAX) return false;
+    auto const* f = m_engine->baselineFailure();
+    if (!f || !f->unsettled) return false;
+    m_extended = true;
+    m_opt.baseline.stopTick += gdfwr::kTransientReconverge + gdfwr::kTransientMaxSpan;
+    m_engine = makeEngine();
+    return true;
+}
+
+void FwAnalysisJob::finishVerify() {
+    const bool usable = m_set.tracePlayback && gdfwr::realPlaybackProblem(&State::get().trace, m_macroHash, m_file.level.levelId).empty();
+    m_verify = gdfwr::verifyReport(m_engine->baseline(), m_engine->baselineFailure(), m_engine->result().abortMessage, usable ? &State::get().trace : nullptr, m_verifyStop);
+    log::info("GDFWR-VERIFY {} {}", m_verify.title, m_verify.text);
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 void FwAnalysisJob::cancel() {
     m_cancelled = true;
     if (m_engine) m_engine->cancel();
@@ -334,7 +379,11 @@ float FwAnalysisJob::progress() const {
     auto p = m_engine->progress();
     const float frac = p.total ? std::min(1.f, float(p.done) / float(p.total)) : 0.f;
     switch (p.phase) {
+<<<<<<< HEAD
+        case gdfwr::fw::Phase::Baseline: return (m_opt.baselineOnly ? 1.f : 0.05f) * frac;
+=======
         case gdfwr::fw::Phase::Baseline: return 0.05f * frac;
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         case gdfwr::fw::Phase::Dead: return 0.05f + 0.10f * frac;
         case gdfwr::fw::Phase::Search: return 0.15f + (m_opt.gridTicks.empty() ? 0.85f : 0.35f) * frac;   // v0.4.15: with a grid test the second half of the bar is the grid's
         case gdfwr::fw::Phase::Grid: return 0.5f + 0.5f * frac;
@@ -407,6 +456,10 @@ void FwAnalysisJob::finalize() {
     showWorld();
     auto const& res = m_engine->result();
     m_code = res.abortCode;
+<<<<<<< HEAD
+    if (m_opt.baselineOnly) return finishVerify();   // v0.5.0: no probe, no csv files, no change of the file
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     runProbeStep();
     if (auto const* f = m_engine->baselineFailure()) { m_nothing = true; explainRefusal(*f); return; }
     if (!m_engine->baseline()) {                       // stopped before the baseline was proven (cancelled, invalid macro)

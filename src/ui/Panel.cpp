@@ -13,10 +13,18 @@
 
 #include "Overlays.hpp"
 #include "PitchPopup.hpp"
+<<<<<<< HEAD
+#include "RecordingsPopup.hpp"
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 #include "Skin.hpp"
 #include "core/FileIO.hpp"
 #include "core/Formats.hpp"
 #include "core/Session.hpp"
+<<<<<<< HEAD
+#include "core/Verify.hpp"
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 #include "game/Bridge.hpp"
 #include "core/Original.hpp"
 #include "game/FwJob.hpp"
@@ -268,13 +276,23 @@ void startAnalyze(std::shared_ptr<Flow> f) {
 }
 
 // The silent replay is compared with a real playback of this exact macro (setting "fw-proof"). Say so BEFORE the game is taken over for minutes, not after.
+<<<<<<< HEAD
+std::string proofPreflight(bool verify = false) {
+=======
 std::string proofPreflight() {
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     auto const& s = S();
     if (!s.file || !G::readFwSettings().realPlaybackRequired) return "";
     if (!Mod::get()->getSettingValue<bool>("trace-playback"))
         return "The settings ask for the silent replay to be compared with a real playback, but \"Record the real playback and compare it\" is off. Turn it on, or set the baseline proof to \"self-consistent\".";
     uint64_t hash = gdfwr::computeMacroHash(s.file->macro);
     std::string why = gdfwr::realPlaybackProblem(&s.trace, hash, s.file->level.levelId);
+<<<<<<< HEAD
+    if (!why.empty() && verify)
+        return "Verify follows the rules of Analyze: the silent replay is compared with a real playback of this exact macro, and there is none (" + why +
+               ").\n\nAn edit makes a new macro. Press Replay, let it run to the end of the level (or until it dies), then press Verify again.";
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     if (!why.empty())
         return "Analyze compares its silent replays with a real playback of this exact macro, and there is none (" + why + ").\n\nPlay the macro with Replay until the level is completed, then press Analyze again.";
     // v0.4.4: a real playback that DIED is not a reason to stop here. It is the strongest evidence there is about the silent replay (the real game died where the
@@ -337,7 +355,11 @@ void continueRecording() {
 void requestAnalyze(bool closePanel);   // defined after the panel class
 
 // Analyze is ONE process: the game replays the unchanged macro, the replay is proven (repeats itself, agrees with the original run), then every
+<<<<<<< HEAD
+// input is measured by running the game with that input moved. Analyze needs no separate verify step (the click editor's Verify runs only the first part, on an edit).
+=======
 // input is measured by running the game with that input moved. There is no separate Verify control.
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 void runAnalyze() {
     if (!PlayLayer::get() || !S().file || S().sim.active) return;
     if (auto why = analyzeReason(); !why.empty()) return G::alertBox("Analyze", why);
@@ -363,6 +385,42 @@ void runAnalyze() {
     startAnalyze(f);
 }
 
+<<<<<<< HEAD
+// ---- Verify an edited click (v0.5.0) ---------------------------------------------------------------------------------------
+// The job of Analyze with the baseline gate only: the same repeated replays, the same comparison with a real playback, the same settings. It ends before
+// the next click and changes nothing in the file (an edited recording stays NOT_VERIFIED and its old result STALE).
+void runVerify(uint32_t seq) {
+    if (!PlayLayer::get() || !S().file || S().sim.active) return;
+    if (auto why = analyzeReason(); !why.empty()) return G::alertBox("Verify", why);
+    if (S().replay.active) G::stopReplay("Replay stopped: Verify was started.", gdfwr::TraceEnd::Analyze);
+    if (auto why = proofPreflight(true); !why.empty()) return G::alertBox("Verify needs a real playback", why);
+    auto* pl = PlayLayer::get();
+    if (!pl || !S().file) return;
+    auto set = G::readFwSettings();
+    set.engine.baselineOnly = true;
+    set.engine.baseline.stopTick = gdfwr::verifyStopTick(S().file->macro, seq);
+    set.engine.baseline.subject = "edited macro";
+    auto f = std::make_shared<Flow>();
+    f->pl = pl;
+    f->job = std::make_unique<G::FwAnalysisJob>(pl, *S().file, set);
+    ProgressPopup::Hooks h;
+    h.pump = [f](double ms) { return f->job->pump(ms); };
+    h.status = [f]() { return f->job->statusText(); };
+    h.progress = [f]() { return f->job->progress(); };
+    h.cancel = [f]() { f->job->cancel(); };
+    h.done = [f]() {
+        const bool cancelled = f->job->cancelled();
+        const gdfwr::VerifyReport report = f->job->verifyResult();
+        endFlow(f);
+        refreshPanel();
+        if (cancelled) return G::notify("Verify cancelled.");
+        ChoicePopup::create(report.title, splitLines(report.text), "Close", "OK", [](bool) {})->show();
+    };
+    ProgressPopup::create("Verify: replaying the edited macro", std::move(h))->show();
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 // ---- recording start / pause ---------------------------------------------------------------------------------------------
 void startRecording() {
     auto* pl = PlayLayer::get();
@@ -391,6 +449,12 @@ void beginRecordingFlow() {
 }
 
 // ---- click editor (Part 1, 3.5) ---------------------------------------------------------------------------------------------
+<<<<<<< HEAD
+// v0.5.0: every press and release of the final run as a list (removed ones too), tick editing, Remove (the whole click) and Verify.
+void requestVerify(uint32_t seq);   // defined below
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 class EditPopup : public Popup {
 public:
     static EditPopup* create() {
@@ -400,6 +464,13 @@ public:
         return nullptr;
     }
 protected:
+<<<<<<< HEAD
+    static constexpr int kRows = 7;
+    enum { bPrev = 1, bNext, bM10, bM1, bP1, bP10, bRestore, bRestoreAll, bRemove, bVerify, bPrevFar, bNextFar };
+    static constexpr float kColumn[6] = {0.03f, 0.14f, 0.24f, 0.40f, 0.55f, 0.68f};   // click, player, action, tick, ring, note
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     bool init() {
         auto win = CCDirector::get()->getWinSize();
         float w = win.width, h = win.height;
@@ -409,13 +480,200 @@ protected:
         this->setCloseButtonSpr(skin::iconButton("close", skin::Look::Normal, 22.f), 1.f);
         m_closeBtn->setPosition({skin::kPadL + 14.f, h - skin::kPadT - 14.f});   // inside the border (the popup puts it on the corner, half outside the screen)
         this->setTitle("Edit clicks");
+<<<<<<< HEAD
+        auto label = [&](char const* font, float scale, float x, float y, float anchorX) {
+            auto l = CCLabelBMFont::create("", font);
+            l->setScale(scale);
+            l->setAnchorPoint({anchorX, 0.5f});
+            m_mainLayer->addChildAtPosition(l, Anchor::BottomLeft, {x, y}, false);
+            return l;
+        };
+        m_info = label("chatFont.fnt", 0.55f, w * 0.5f, h * 0.865f, 0.5f);
+        m_rowW = w * 0.84f;
+        m_rowH = h * 0.056f;
+        static char const* const names[6] = {"Click", "Player", "Action", "Tick", "Ring", "Note"};
+        for (int i = 0; i < 6; i++) label("goldFont.fnt", 0.45f, w * 0.08f + m_rowW * kColumn[i], h * 0.800f, 0.f)->setString(names[i]);
+        for (int i = 0; i < kRows; i++) {
+            auto item = CCMenuItemSpriteExtra::create(rowNode(nullptr), this, menu_selector(EditPopup::onRow));
+            item->setTag(i);
+            m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {w * 0.5f, h * (0.738f - 0.060f * float(i))});
+            m_row[size_t(i)] = item;
+        }
+=======
         m_info = CCLabelBMFont::create("", "chatFont.fnt");
         m_info->setScale(0.7f);
         m_mainLayer->addChildAtPosition(m_info, Anchor::BottomLeft, {w * 0.5f, h * 0.62f}, false);
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         auto put = [&](int tag, CCNode* spr, float fx, float fy) {
             auto b = CCMenuItemSpriteExtra::create(spr, this, menu_selector(EditPopup::onBtn));
             b->setTag(tag);
             m_buttonMenu->addChildAtPosition(b, Anchor::BottomLeft, {w * fx, h * fy});
+<<<<<<< HEAD
+            return b;
+        };
+        const float pageY = 0.303f, tickY = 0.208f, actionY = 0.105f;
+        // the positions are fractions of the width: on a narrower window than 16:9 the text buttons shrink so that they do not run into each other
+        const float btnH = skin::kTextBtnH * std::min(1.f, w / 569.f);
+        auto text = [&](char const* t) { return skin::textButton(t, skin::Look::Normal, btnH); };
+        put(bPrevFar, text("-10 pages"), 0.17f, pageY);
+        put(bPrev, skin::iconButton("chevron_left", skin::Look::Normal, h * 0.075f), 0.36f, pageY);
+        put(bNext, skin::iconButton("chevron_right", skin::Look::Normal, h * 0.075f), 0.64f, pageY);
+        put(bNextFar, text("+10 pages"), 0.83f, pageY);
+        m_pageLabel = label("chatFont.fnt", 0.55f, w * 0.5f, h * pageY, 0.5f);
+        put(bM10, text("-10"), 0.09f, tickY);
+        put(bM1, text("-1"), 0.22f, tickY);
+        put(bP1, text("+1"), 0.35f, tickY);
+        put(bP10, text("+10"), 0.48f, tickY);
+        put(bRestore, text("Restore"), 0.65f, tickY);
+        put(bRestoreAll, text("Restore all"), 0.86f, tickY);
+        m_remove = put(bRemove, actionSprite(bRemove, false), 0.28f, actionY);
+        m_verify = put(bVerify, actionSprite(bVerify, false), 0.56f, actionY);
+        auto close = CCMenuItemSpriteExtra::create(text("Close"), this, menu_selector(EditPopup::onClose));
+        m_buttonMenu->addChildAtPosition(close, Anchor::BottomLeft, {w * 0.84f, h * actionY});
+        this->reload();
+        if (!m_rows.empty()) m_sel = m_rows.front().seq;
+        this->show1("");
+        return true;
+    }
+
+    CCNode* actionSprite(int tag, bool enabled) {
+        auto win = CCDirector::get()->getWinSize();
+        return skin::chipButton(tag == bRemove ? "trash" : "check", tag == bRemove ? "Remove" : "Verify", enabled ? skin::Look::Normal : skin::Look::Off,
+                                win.width * 0.24f, win.height * 0.085f);
+    }
+
+    // One row of the list; nullptr = an empty box of the same size.
+    CCNode* rowNode(gdfwr::EditRow const* r) {
+        auto box = CCNode::create();
+        box->setContentSize(CCSize(m_rowW, m_rowH));
+        box->setAnchorPoint({0.5f, 0.5f});
+        if (!r) return box;
+        if (auto chip = skin::nineSlice(r->seq == m_sel ? "hud_chip_active" : "hud_chip", skin::kChip, CCSize(m_rowW, m_rowH))) {
+            chip->setPosition({m_rowW * 0.5f, m_rowH * 0.5f});
+            box->addChild(chip, 0);
+        }
+        auto cell = [&](int col, std::string const& t) {
+            auto l = CCLabelBMFont::create(t.c_str(), "chatFont.fnt");
+            l->setScale(0.55f);
+            l->setAnchorPoint({0.f, 0.5f});
+            l->setPosition({m_rowW * kColumn[col], m_rowH * 0.5f});
+            l->limitLabelWidth(m_rowW * ((col < 5 ? kColumn[col + 1] : 1.f) - kColumn[col]) - 4.f, 0.55f, 0.2f);
+            if (r->removed) l->setColor(ccColor3B{150, 150, 150});
+            else if (r->seq == m_sel) l->setColor(ccColor3B{255, 230, 90});   // also without the textures
+            box->addChild(l, 1);
+        };
+        std::string note = r->removed ? "removed" : r->tick != r->recorded ? "was " + std::to_string(r->recorded) : r->edited ? "edited" : "";
+        if (r->added) note += note.empty() ? "added by the mod" : ", added by the mod";
+        cell(0, "#" + std::to_string(r->click));
+        cell(1, "P" + std::to_string(r->player + 1));
+        cell(2, r->press ? "Press" : "Release");
+        cell(3, std::to_string(r->tick));
+        cell(4, r->ring);
+        cell(5, note);
+        return box;
+    }
+
+    void reload() { m_rows = gdfwr::editRows(*S().file); }
+
+    int selectedIndex() const {
+        for (size_t i = 0; i < m_rows.size(); i++)
+            if (m_rows[i].seq == m_sel) return int(i);
+        return 0;
+    }
+    int pages() const { return std::max(1, (int(m_rows.size()) + kRows - 1) / kRows); }
+
+    void show1(std::string const& msg) {
+        const int page = selectedIndex() / kRows;
+        for (int i = 0; i < kRows; i++) {
+            const size_t at = size_t(page * kRows + i);
+            const bool used = at < m_rows.size();
+            auto item = m_row[size_t(i)];
+            item->setNormalImage(rowNode(used ? &m_rows[at] : nullptr));
+            item->setVisible(used);
+            item->setEnabled(used);
+        }
+        m_pageLabel->setString(("Page " + std::to_string(page + 1) + " of " + std::to_string(pages())).c_str());
+        m_remove->setNormalImage(actionSprite(bRemove, reasonFor(bRemove).empty()));
+        m_verify->setNormalImage(actionSprite(bVerify, reasonFor(bVerify).empty()));
+        auto const& f = *S().file;
+        std::string t = !msg.empty() ? msg
+                        : (f.analysis && f.analysis->stale) ? "The result is STALE: the rings show ? until you Analyze again."
+                                                            : "Tap a row, then move it, remove its click or verify it.";
+        m_info->setString(t.c_str());
+        m_info->limitLabelWidth(m_rowW, 0.55f, 0.2f);
+    }
+
+    gdfwr::EditRow const* selected() const {
+        for (auto const& r : m_rows)
+            if (r.seq == m_sel) return &r;
+        return nullptr;
+    }
+    // why Remove / Verify cannot be pressed (empty = they can)
+    std::string reasonFor(int tag) const {
+        auto const* r = selected();
+        if (!r) return "There is no click to select.";
+        if (tag == bRemove) return r->removed ? "This click is already removed. Restore brings it back." : "";
+        if (!gdfwr::clickIsEdited(S().file->macro, m_sel)) return "Verify checks an edited click: move it or remove it first.";
+        return analyzeReason();
+    }
+
+    void onRow(CCObject* s) {
+        const size_t at = size_t(selectedIndex() / kRows * kRows + static_cast<CCNode*>(s)->getTag());
+        if (at >= m_rows.size()) return;
+        m_sel = m_rows[at].seq;
+        this->show1("");
+    }
+
+    void goPage(int delta) {
+        if (m_rows.empty()) return;
+        const int page = std::clamp(selectedIndex() / kRows + delta, 0, pages() - 1);
+        m_sel = m_rows[size_t(page * kRows)].seq;
+        this->show1("");
+    }
+
+    void onBtn(CCObject* s) {
+        const int tag = static_cast<CCNode*>(s)->getTag();
+        if (!S().file) return;
+        auto& f = *S().file;
+        if (tag == bPrev) return goPage(-1);
+        if (tag == bNext) return goPage(1);
+        if (tag == bPrevFar) return goPage(-10);
+        if (tag == bNextFar) return goPage(10);
+        auto const* r = selected();
+        if (!r) return;
+        if (tag == bVerify) {
+            if (auto why = reasonFor(bVerify); !why.empty()) return G::alertBox("Verify", why);
+            const uint32_t seq = m_sel;
+            this->onClose(nullptr);
+            return requestVerify(seq);
+        }
+        std::string msg;
+        bool changed = false;
+        auto apply = [&](gdfwr::EditOutcome const& o, char const* done) {
+            changed = o.ok;
+            msg = o.ok ? done : o.error;
+        };
+        if (tag >= bM10 && tag <= bP10) {
+            static const int d[] = {-10, -1, 1, 10};
+            if (r->removed) msg = "This click is removed: Restore it first.";
+            else apply(gdfwr::moveEvent(f.macro, m_sel, r->tick + d[tag - bM10]), "Moved. The file is NOT_VERIFIED now and the old analysis is STALE.");
+        } else if (tag == bRestore) {
+            if (!r->edited && !r->removed) msg = "This event was not edited.";
+            else apply(gdfwr::restoreEvent(f.macro, m_sel), "Restored.");
+        } else if (tag == bRestoreAll) {
+            gdfwr::restoreAll(f.macro);
+            changed = true;
+            msg = "Every click is as recorded.";
+        } else if (tag == bRemove) {
+            if (auto why = reasonFor(bRemove); !why.empty()) msg = why;
+            else apply(gdfwr::removeClick(f.macro, m_sel), "Removed the press and its release. The file is NOT_VERIFIED and the old analysis is STALE.");
+        }
+        if (changed) {
+            gdfwr::applyEditSideEffects(f);
+            S().dirty = true;
+            this->reload();
+        }
+=======
         };
         auto mk = [&](int tag, char const* txt, float fx, float fy) { put(tag, skin::textButton(txt), fx, fy); };
         put(1, skin::iconButton("chevron_left", skin::Look::Normal, h * 0.085f), 0.30f, 0.50f);
@@ -465,10 +723,23 @@ protected:
         }
         m_ev = gdfwr::finalRunEvents(f.macro);
         m_sel = std::clamp(m_sel, 0, std::max(0, int(m_ev.size()) - 1));
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         this->show1(msg);
         refreshPanel();
     }
     CursorLease m_cursor;   // v0.3.6
+<<<<<<< HEAD
+    std::vector<gdfwr::EditRow> m_rows;
+    std::array<CCMenuItemSpriteExtra*, kRows> m_row{};
+    CCMenuItemSpriteExtra *m_remove = nullptr, *m_verify = nullptr;
+    CCLabelBMFont *m_info = nullptr, *m_pageLabel = nullptr;
+    uint32_t m_sel = 0;
+    float m_rowW = 0.f, m_rowH = 0.f;
+};
+
+// ---- the panel ------------------------------------------------------------------------------------------------------------------
+enum Tag { tRecord = 1, tStop, tPause, tAnalyze, tReplay, tEdit, tPitch, tSave, tSaveAs, tLoad, tImport, tExport, tRecordings, tPathfinder, tPractice };
+=======
     std::vector<gdfwr::Event> m_ev;
     int m_sel = 0;
     CCLabelBMFont* m_info = nullptr;
@@ -476,6 +747,7 @@ protected:
 
 // ---- the panel ------------------------------------------------------------------------------------------------------------------
 enum Tag { tRecord = 1, tStop, tPause, tAnalyze, tReplay, tEdit, tPitch, tSave, tSaveAs, tLoad, tImport, tExport, tPractice };
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 class GdfwrPanel;
 GdfwrPanel* s_panel = nullptr;  // the open panel, cleared by its destructor
 
@@ -543,8 +815,13 @@ protected:
         }
         struct Col { char const* title; float x; std::vector<int> tags; };
         std::vector<Col> cols = {{"Recorder", 0.17f, {tRecord, tStop, tPause}},
+<<<<<<< HEAD
+                                 {"Analysis", 0.50f, {tAnalyze, tReplay, tEdit, tPitch, tPractice, tPathfinder}},
+                                 {"File", 0.83f, {tSave, tSaveAs, tLoad, tRecordings, tImport, tExport}}};
+=======
                                  {"Analysis", 0.50f, {tAnalyze, tReplay, tEdit, tPitch, tPractice}},
                                  {"File", 0.83f, {tSave, tSaveAs, tLoad, tImport, tExport}}};
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         for (auto& c : cols) {
             auto t = CCLabelBMFont::create(c.title, "goldFont.fnt");
             t->setScale(0.6f);
@@ -558,7 +835,11 @@ protected:
             }
         }
         auto close = CCMenuItemSpriteExtra::create(skin::textButton("Close"), this, menu_selector(GdfwrPanel::onClose));
+<<<<<<< HEAD
+        m_buttonMenu->addChildAtPosition(close, Anchor::BottomLeft, {w * 0.17f, h * 0.075f});   // under "Recorder": the Analysis column reaches the bottom row
+=======
         m_buttonMenu->addChildAtPosition(close, Anchor::Bottom, {0.f, h * 0.075f});
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         this->refresh();
         return true;
     }
@@ -579,6 +860,11 @@ protected:
             }
             case tEdit: EditPopup::create()->show(); return;
             case tPitch: openPitchPopup(); return;
+<<<<<<< HEAD
+            case tRecordings: openRecordings([](std::filesystem::path p) { ensureSaved([p] { loadFrom(p); }); }); return;
+            case tPathfinder: return;   // v0.5.0: a placeholder, no logic yet
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             case tPractice: {   // v0.4.17
                 const bool on = !Mod::get()->getSettingValue<bool>("use-practice-mode");
                 Mod::get()->setSettingValue<bool>("use-practice-mode", on);
@@ -610,6 +896,11 @@ private:
             case tLoad: return "Load";
             case tImport: return "Import";
             case tPitch: return "Ring pitch";
+<<<<<<< HEAD
+            case tRecordings: return "Recordings";
+            case tPathfinder: return "Pathfinder";
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             case tPractice: return Mod::get()->getSettingValue<bool>("use-practice-mode") ? "Use Practice: On" : "Use Practice: Off";
             default: return "Export";
         }
@@ -624,6 +915,11 @@ private:
             case tReplay: return "replay";
             case tEdit: return "edit";
             case tPitch: return "pitch";
+<<<<<<< HEAD
+            case tRecordings: return "library";
+            case tPathfinder: return "pathfinder";
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             case tPractice: return "play";
             case tSave: return "save";
             case tSaveAs: return "save_as";
@@ -675,10 +971,18 @@ private:
             }
             case tEdit: return rec ? "Stop recording first." : final ? "" : "No final run to edit.";
             case tSave: case tSaveAs: case tExport: return rec ? "Stop recording first." : final ? "" : "No recording is open.";
+<<<<<<< HEAD
+            case tLoad: case tRecordings: return rec ? "Stop recording first." : "";
+            case tImport: return rec ? "Stop recording first." : pl ? "" : "Open the level first.";
+            case tPitch: return {};  // ring pitch is always configurable
+            case tPractice: return s.sim.active ? "An analysis is running." : "";
+            case tPathfinder: return "Pathfinder is not available yet.";   // always off
+=======
             case tLoad: return rec ? "Stop recording first." : "";
             case tImport: return rec ? "Stop recording first." : pl ? "" : "Open the level first.";
             case tPitch: return {};  // ring pitch is always configurable
             case tPractice: return s.sim.active ? "An analysis is running." : "";
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         }
         return {};
     }
@@ -706,6 +1010,15 @@ void refreshPanel() {
     if (s_panel) s_panel->refresh();
 }
 
+<<<<<<< HEAD
+// The panel covers the level: it closes before the game is taken over (the editor has closed itself already).
+void requestVerify(uint32_t seq) {
+    if (s_panel) s_panel->closePanel();
+    runVerify(seq);
+}
+
+=======
+>>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 }  // namespace
 
 void openPanel() {
