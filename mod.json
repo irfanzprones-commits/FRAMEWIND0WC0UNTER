@@ -147,7 +147,7 @@
 		"use-practice-mode": {
 			"type": "bool",
 			"name": "Use Practice Mode",
-			"description": "OFF (default): Analyze measures the whole level from 0%. ON: when the level is in Practice Mode and has a checkpoint, Analyze only measures the clicks from your latest checkpoint on, and starts its trials there instead of at 0%. The checkpoint only says WHERE to start: the physics state is taken from the macro's own run, and it is used only if a run from there is equal to a run from 0% (otherwise the trials start at 0%, and the result says so). The baseline is still replayed from 0%. Place the checkpoint after your Replay (Replay removes checkpoints).",
+			"description": "OFF (default): every trial starts at 0%. ON: Analyze places checkpoints by itself shortly before the clicks (up to about 100) and starts each trial from the nearest one before the click it moves. A checkpoint is used only after a run from it equals the run from 0% tick for tick; otherwise an earlier one, or 0%, is used. Practice Mode is switched on for the analysis and put back afterwards. If you are in Practice Mode with a checkpoint of your own (placed after Replay), only the clicks after it are measured.",
 			"default": false
 		},
 		"fw-proof": {

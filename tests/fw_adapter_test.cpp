@@ -115,6 +115,7 @@ struct FakeGame : PlayLayer {
     std::vector<std::unique_ptr<FakeCheckpoint>> made;
     long loads = 0;
     float restoreError = 0.f;            // how wrong a loaded checkpoint is about the height of the player
+    int dieInPracticeAtTick = -1;        // a level in which the macro only survives outside Practice Mode
     CheckpointObject* createCheckpoint() override {
         auto c = std::make_unique<FakeCheckpoint>();
         c->x = x; c->y = p1.getPositionY(); c->activeX = activeX; c->tick = tick; c->lastPress = lastPress;
@@ -155,6 +156,7 @@ struct FakeGame : PlayLayer {
         }
         if (seeActive) listRebuilt = true;
         if (killIfShipAtTick >= 0 && tick == killIfShipAtTick && p1.m_isShip && !shadowed) return die();   // v0.4.10
+        if (m_isPracticeMode && tick == dieInPracticeAtTick) G::simDestroyPlayer(this, &p1, nullptr);
         for (auto const& o : obstacles) {
             if (o.tick != tick) continue;
             if (shadowed) continue;
@@ -2093,11 +2095,12 @@ static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
         return st;
     };
     struct Result { long steps = 0, loads = 0; std::vector<F::WindowRecord> records; std::vector<std::string> proof; std::string tier, notice; };
-    auto analyze = [&](bool toggle, bool practice, bool placed, float restoreError) {
+    auto analyze = [&](bool toggle, bool practice, bool placed, float restoreError, int dieInPractice = -1) {
         geode::Mod::stubBools()["use-practice-mode"] = toggle;
         FakeGame game;
         game.m_isPracticeMode = practice;
         game.restoreError = restoreError;
+        game.dieInPracticeAtTick = dieInPractice;
         FakeCheckpoint theirs;                                                  // placed by hand at tick 500
         theirs.m_gameState.m_levelTime = 500.0 / 240.0;
         theirs.player.m_position = {500.f, 20.f};
@@ -2134,8 +2137,7 @@ static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
     CHECK(off.notice.empty() && off.loads == 0 && off.tier == "L0" && !says(off.proof, "Practice start") && !says(off.proof, "Use Practice Mode"));
     const Result on = analyze(true, true, true, 0.f);
     CHECK(on.loads > 0 && on.tier == "practice-checkpoint");
-    const std::string from = "Trials started from tick " + std::to_string(500 - settings().engine.search.scanRange - 2);
-    CHECK(says(on.proof, from.c_str()));
+    CHECK(says(on.proof, "Automatic checkpoints:"));
     CHECK(on.steps < off.steps);
     CHECK(off.records.size() > on.records.size() && !on.records.empty());
     for (auto const& w : on.records) {
@@ -2150,13 +2152,25 @@ static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
     CHECK(bad.tier == "L0" && says(bad.proof, "still started at 0%"));
     CHECK_EQ(bad.records.size(), on.records.size());
     for (size_t i = 0; i < bad.records.size() && i < on.records.size(); i++) CHECK(bad.records[i].effective == on.records[i].effective);
-    // Practice Mode off, or no checkpoint: the whole level from 0%, and said
+    // Practice Mode off, or no checkpoint of the person's: the whole level, from automatic checkpoints
     for (const bool practice : {false, true}) {
         const Result none = analyze(true, practice, !practice, 0.f);
-        CHECK_EQ(none.loads, 0L);
+        CHECK(none.loads > 0 && none.tier == "practice-checkpoint");
         CHECK_EQ(none.records.size(), off.records.size());
-        CHECK(says(none.proof, "analyzed from 0%") && none.notice.find("starts at 0%") != std::string::npos);
+        CHECK(none.steps < off.steps);
+        CHECK(none.notice.find("automatically") != std::string::npos);
     }
+    // the mod's real default, "leave Practice Mode" on: the option still gets its checkpoints
+    geode::Mod::stubBools()["silent-practice-off"] = true;
+    const Result def = analyze(true, false, false, 0.f);
+    CHECK(def.loads > 0 && def.tier == "practice-checkpoint");
+    CHECK(!S.practiceForced);
+    // the baseline does not pass in Practice Mode: measured without it, from 0%, and said
+    const Result dropped = analyze(true, false, false, 0.f, 700);
+    CHECK_EQ(dropped.loads, 0L);
+    CHECK(dropped.tier == "L0" && says(dropped.proof, "did not pass with Practice Mode on"));
+    CHECK_EQ(dropped.records.size(), off.records.size());
+    geode::Mod::stubBools()["silent-practice-off"] = false;
     geode::Mod::stubBools()["use-practice-mode"] = false;
     geode::Mod::stubBools()["probe-enabled"] = true;
     std::filesystem::current_path(std::filesystem::temp_directory_path());

@@ -32,7 +32,7 @@ struct Out {
     ResultStore store;
     long long ticks = 0, restores = 0;
     bool active = false;
-    int start = -1;
+    int start = -1, made = 0, passed = 0;
     std::string why;
 };
 
@@ -46,7 +46,7 @@ Out analyze(toy::Game g, const std::vector<InputEvent>& in, int checkpoint, bool
     std::unique_ptr<CheckpointSimulator> t;
     ISimulator* sim = &g;
     if (tier) {
-        t = std::make_unique<CheckpointSimulator>(g, practiceCaptureTicks(in, checkpoint, o.search.scanRange + 2));
+        t = std::make_unique<CheckpointSimulator>(g, practiceSnapshotTicks(in, firstInputAtOrAfter(in, checkpoint), o.search.scanRange + 2));
         sim = t.get();
     }
     Engine e(*sim, in, o, {});
@@ -56,7 +56,7 @@ Out analyze(toy::Game g, const std::vector<InputEvent>& in, int checkpoint, bool
     out.store = e.result();
     out.ticks = g.ticks;
     out.restores = g.restores;
-    if (t) { out.active = t->active(); out.start = t->startTick(); out.why = t->whyOff(); }
+    if (t) { out.active = t->active(); out.start = t->lastStartTick(); out.made = t->snapshotsMade(); out.passed = t->snapshotsPassed(); out.why = t->whyOff(); }
     return out;
 }
 Out analyze(const toy::Game& g, const std::vector<InputEvent>& in, int checkpoint, bool tier) { return analyze(g, in, checkpoint, tier, options(in, checkpoint)); }
@@ -75,19 +75,24 @@ void sameWindows(const ResultStore& a, const ResultStore& b) {
 toy::Game game(toy::Level l = longLevel()) { toy::Game g; g.lvl = std::move(l); return g; }
 }  // namespace
 
-TEST(practice_capture_ticks_avoid_held_buttons_and_fresh_releases) {
-    const std::vector<InputEvent> in = {press(300, 0), release(400, 1), press(420, 2), release(500, 3)};
-    CHECK(practiceCaptureTicks(in, 239, 0).empty());
-    CHECK_EQ(practiceCaptureTicks(in, 402, 0).front(), 402);      // two ticks after the release
-    CHECK_EQ(practiceCaptureTicks(in, 401, 0).front(), 300);      // one tick after it, and held before: back to the last free tick
-    CHECK_EQ(practiceCaptureTicks(in, 350, 0).front(), 300);      // the press of tick 300 is applied AFTER the snapshot
-    const auto many = practiceCaptureTicks(in, 700, 14);
-    CHECK_EQ(many.size(), size_t(kPracticeCandidates));
-    CHECK_EQ(many.front(), 686);
-    for (size_t i = 1; i < many.size(); i++) CHECK(many[i - 1] - many[i] >= kPracticeSpacing);
+TEST(practice_snapshot_ticks_avoid_held_buttons_and_fresh_releases) {
+    const std::vector<InputEvent> in = {press(300, 0), release(400, 1), press(1000, 2), release(1500, 3)};
+    // before the press at 300; the release at 400 is inside a hold, so it falls back to that same tick; before 1000; then back to 1000 again
+    CHECK(practiceSnapshotTicks(in, 0, 0) == std::vector<int>({300, 1000}));
+    CHECK(practiceSnapshotTicks(in, 0, 14) == std::vector<int>({286, 986}));
+    CHECK(practiceSnapshotTicks({press(100, 0), release(108, 1)}, 0, 14).empty());
+    // one tick after a release is not free, two are
+    CHECK(practiceSnapshotTicks({press(250, 0), release(600, 1), press(601, 2)}, 2, 0) == std::vector<int>({250}));
+    CHECK(practiceSnapshotTicks({press(250, 0), release(600, 1), press(602, 2)}, 2, 0) == std::vector<int>({602}));
     // two players: either one holding is enough
-    std::vector<InputEvent> two = {InputEvent{300, 1, Edge::Press, 0}, InputEvent{600, 1, Edge::Release, 1}};
-    CHECK_EQ(practiceCaptureTicks(two, 500, 0).front(), 300);
+    const std::vector<InputEvent> two = {InputEvent{300, 1, Edge::Press, 0}, InputEvent{600, 1, Edge::Press, 1}, InputEvent{700, 0, Edge::Release, 2}};
+    CHECK(practiceSnapshotTicks(two, 1, 0) == std::vector<int>({300}));
+    // many clicks in a long macro: never more than the limit, never closer than the spacing
+    std::vector<InputEvent> many;
+    for (uint32_t i = 0; i < 2000; i++) many.push_back(i % 2 ? release(40 * int(i) + 300, i) : press(40 * int(i) + 300, i));
+    const auto ticks = practiceSnapshotTicks(many, 0, 14);
+    CHECK(ticks.size() > 50 && ticks.size() <= size_t(kPracticeMaxSnapshots) + 1);
+    for (size_t i = 1; i < ticks.size(); i++) CHECK(ticks[i] - ticks[i - 1] >= kPracticeMinSpacing);
 }
 
 TEST(practice_first_difference_and_first_input) {
@@ -105,7 +110,8 @@ TEST(practice_start_gives_the_same_windows_for_far_less_work) {
     const Out fast = analyze(game(), in, kCheckpoint, true);
     CHECK_MSG(fast.active, fast.why);
     CHECK(fast.restores > 0);
-    CHECK_EQ(fast.start, kCheckpoint - 14);
+    CHECK_EQ(fast.made, 2);                                        // one before each of the two jumps
+    CHECK_EQ(fast.passed, 2);
     sameWindows(full.store, fast.store);
     CHECK_EQ(fast.store.records.size(), size_t(4));                // only the two jumps after the checkpoint
     for (const auto& r : fast.store.records) {
@@ -157,6 +163,31 @@ TEST(practice_start_with_linked_clicks_in_a_wave_and_a_click_right_at_the_checkp
     CHECK_MSG(fast.active, fast.why);
     sameWindows(full.store, fast.store);
     CHECK(fast.ticks < full.ticks);
+}
+
+TEST(practice_automatic_checkpoints_give_the_same_windows_for_the_whole_level) {
+    const auto in = fourJumps();
+    const Out full = analyze(game(), in, 0, false);
+    const Out fast = analyze(game(), in, 0, true);                 // no checkpoint of the person's
+    CHECK_MSG(fast.active, fast.why);
+    CHECK_EQ(fast.made, 3);                                        // the click at tick 190 is in the first second
+    CHECK_EQ(fast.passed, 3);
+    CHECK_EQ(fast.store.records.size(), in.size());
+    sameWindows(full.store, fast.store);
+    CHECK_MSG(double(fast.ticks) < 0.8 * double(full.ticks), std::to_string(fast.ticks) + " vs " + std::to_string(full.ticks));
+}
+
+TEST(practice_a_bad_checkpoint_is_skipped_and_the_others_are_used) {
+    const auto in = fourJumps();
+    toy::Game g = game();
+    g.tamper = [](TrialReport& r, const TrialRequest& rq, long long) {
+        if (rq.startTick == 776 && rq.wantTrace && !r.hashes.empty()) r.hashes.back() ^= 1;   // the checkpoint before the third jump
+    };
+    const Out full = analyze(game(), in, 0, false);
+    const Out fast = analyze(g, in, 0, true);
+    CHECK_MSG(fast.active, fast.why);
+    CHECK_EQ(fast.passed, 2);
+    sameWindows(full.store, fast.store);
 }
 
 TEST(practice_start_falls_back_when_the_restore_is_not_exact) {

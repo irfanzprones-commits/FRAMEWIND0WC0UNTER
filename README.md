@@ -1,13 +1,13 @@
 # GDFWR - Frame Window Recorder (Geode mod)
 
-Target: **Geometry Dash 2.2091**, **Geode SDK 6.1.0** (as `mod.json` requires; Geode CLI 4.0.0 or newer). Language: C++23.
+Target: **Geometry Dash 2.2091**, **Geode SDK 6.2.0** (as `mod.json` requires; Geode CLI 4.0.0 or newer). Language: C++23.
 Concept and specification: the owner. Specification review and this implementation: Claude.
 
 ## Build
 ```
 geode sdk install
-geode sdk update 6.1.0
-geode sdk install-binaries --version 6.1.0
+geode sdk update 6.2.0
+geode sdk install-binaries --version 6.2.0
 geode build                 # or: cmake + GEODE_SDK, see CMakeLists.txt
 ```
 Before publishing, change `id` and `developer` in `mod.json` (`yourname.gdfwr`).

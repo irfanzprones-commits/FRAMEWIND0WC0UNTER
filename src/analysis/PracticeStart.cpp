@@ -45,18 +45,29 @@ int firstDifferentTick(const std::vector<InputEvent>& a, const std::vector<Input
     return first;
 }
 
-std::vector<int> practiceCaptureTicks(const std::vector<InputEvent>& inputs, int checkpointTick, int margin) {
+std::vector<int> practiceSnapshotTicks(const std::vector<InputEvent>& inputs, size_t firstInput, int margin) {
+    // the ticks at which no snapshot may be taken, as intervals (from, to]: after a press until one tick after the release
+    std::vector<std::pair<int, int>> blocked;
+    bool held[2] = {false, false};
+    for (const auto& e : inputs) {
+        const bool before = held[0] || held[1];
+        held[e.player & 1] = e.edge == Edge::Press;
+        const bool now = held[0] || held[1];
+        if (!before && now) {
+            if (blocked.empty() || e.tick > blocked.back().second) blocked.push_back({e.tick, INT_MAX});
+            else blocked.back().second = INT_MAX;
+        } else if (before && !now) blocked.back().second = e.tick + 1;
+    }
     std::vector<int> out;
-    for (int t = checkpointTick - std::max(0, margin); t >= kPracticeMinTick && int(out.size()) < kPracticeCandidates; t--) {
-        bool held[2] = {false, false};
-        int released = INT_MIN / 2;
-        for (size_t i = 0; i < inputs.size() && inputs[i].tick < t; i++) {
-            held[inputs[i].player & 1] = inputs[i].edge == Edge::Press;
-            if (inputs[i].edge == Edge::Release) released = inputs[i].tick;
-        }
-        if (held[0] || held[1] || released > t - 2) continue;
-        out.push_back(t);
-        t -= kPracticeSpacing - 1;
+    if (inputs.empty()) return out;
+    const int spacing = std::max(kPracticeMinSpacing, inputs.back().tick / kPracticeMaxSnapshots + 1);
+    size_t b = 0;                                                  // the number of intervals that begin before t
+    for (size_t i = firstInput; i < inputs.size(); i++) {
+        int t = inputs[i].tick - std::max(0, margin);
+        while (b < blocked.size() && blocked[b].first < t) b++;
+        while (b > 0 && blocked[b - 1].first >= t) b--;
+        if (b > 0 && t <= blocked[b - 1].second) t = blocked[b - 1].first;
+        if (t >= kPracticeMinTick && (out.empty() || t - out.back() >= spacing)) out.push_back(t);
     }
     return out;
 }
@@ -80,25 +91,63 @@ TrialRequest CheckpointSimulator::wholeRun() const {
     return rq;
 }
 
-bool CheckpointSimulator::eligible(const TrialRequest& rq) const {
-    if (!rq.inputs || firstDifferentTick(refInputs_, *rq.inputs) < start_) return false;
-    if (!rq.toCompletion && rq.horizonTick < start_) return false;
-    return rq.rejoinAfterTick < 0 || rq.rejoinAfterTick >= start_;
+// The latest snapshot that is not known to be wrong and lies before everything this run does differently or has to look at.
+int CheckpointSimulator::choose(const TrialRequest& rq) {
+    if (!rq.inputs) return -1;
+    const int firstDiff = firstDifferentTick(refInputs_, *rq.inputs);
+    int bound = firstDiff;
+    if (!rq.toCompletion) bound = std::min(bound, rq.horizonTick);
+    if (rq.rejoinAfterTick >= 0) bound = std::min(bound, rq.rejoinAfterTick);
+    // A canary (the unchanged macro, to the end, traced) takes turns between the snapshots that passed and 0%: a leak of the game's state can show in either.
+    if (firstDiff == INT_MAX && rq.toCompletion && rq.wantTrace && passed_ > 0) {
+        int turn = int(canaries_++ % uint64_t(passed_ + 1));
+        for (size_t k = 0; k < snaps_.size(); k++)
+            if (snaps_[k].check == Check::Passed && turn-- == 0) return int(k);
+        return -1;
+    }
+    for (int k = int(snaps_.size()) - 1; k >= 0; k--) {
+        const Snap& s = snaps_[size_t(k)];
+        if (s.tick > bound || s.check == Check::Failed) continue;
+        if (s.check == Check::Untested && failsInRow_ >= kPracticeMaxFails) continue;
+        return k;
+    }
+    return -1;
 }
 
-void CheckpointSimulator::splice(TrialReport& r, const TrialRequest& rq) const {
-    const size_t c = size_t(start_);
+void CheckpointSimulator::verify(size_t k, const TrialReport& report) {
+    TrialReport r = report;
+    std::string d;
+    if (r.end == Termination::Invalid) d = r.invalidWhy.empty() ? std::string("the run could not be used") : r.invalidWhy;
+    else {
+        splice(r, wholeRun(), snaps_[k].tick);
+        d = runDifference(ref_, r);
+    }
+    if (d.empty()) {
+        snaps_[k].check = Check::Passed;
+        failsInRow_ = 0;
+        if (++passed_ % kPracticeSpotEvery == 0) checksLeft_++;
+        return;
+    }
+    snaps_[k].check = Check::Failed;
+    failed_++;
+    failsInRow_++;
+    if (failure_.empty()) failure_ = "a run from the checkpoint at tick " + std::to_string(snaps_[k].tick) + " is not equal to the run from 0% (" + d + ")";
+    if (passed_ == 0 && (failsInRow_ >= kPracticeMaxFails || failed_ == int(snaps_.size()))) off(failure_);
+}
+
+void CheckpointSimulator::splice(TrialReport& r, const TrialRequest& rq, int start) const {
+    const size_t c = size_t(start);
     if (rq.wantTrace) {
         r.hashes.insert(r.hashes.begin(), ref_.hashes.begin(), ref_.hashes.begin() + ptrdiff_t(c));
         r.samples.insert(r.samples.begin(), ref_.samples.begin(), ref_.samples.begin() + ptrdiff_t(c));
     }
     Route route;
-    for (const auto& ev : ref_.route) if (ev.tick < start_) route.push_back(ev);
+    for (const auto& ev : ref_.route) if (ev.tick < start) route.push_back(ev);
     route.insert(route.end(), r.route.begin(), r.route.end());
     r.route = std::move(route);
-    if (rq.physFrom >= 0 && rq.physFrom < start_ && !ref_.physHashes.empty()) {
+    if (rq.physFrom >= 0 && rq.physFrom < start && !ref_.physHashes.empty()) {
         const size_t from = size_t(rq.physFrom);
-        const size_t to = size_t(std::min(rq.physTo, start_ - 1)) + 1;
+        const size_t to = size_t(std::min(rq.physTo, start - 1)) + 1;
         r.physHashes.insert(r.physHashes.begin(), ref_.physHashes.begin() + ptrdiff_t(from), ref_.physHashes.begin() + ptrdiff_t(to));
         r.physFrom = rq.physFrom;
     }
@@ -124,65 +173,66 @@ TrialReport CheckpointSimulator::runTrial(const TrialRequest& rq) {
     if (phase_ == Phase::Capture) {
         TrialRequest own = wholeRun();
         for (int t : wanted_) if (t > 0 && t < ref_.endTick) own.captureTicks.push_back(t);
-        if (own.captureTicks.empty()) { off("there is no tick before the checkpoint at which the analysis could start"); return inner_.runTrial(rq); }
+        if (own.captureTicks.empty()) { off("there is no tick before a click at which a checkpoint could be placed"); return inner_.runTrial(rq); }
         if (!prepId_) prepId_ = kOwnId | ++ids_;
         own.id = prepId_;
         TrialReport r = inner_.runTrial(own);
         if (r.pending) return pending;
         prepId_ = 0;
-        if (const std::string d = runDifference(ref_, r); !d.empty()) off("the run that made the checkpoint did not repeat the baseline (" + d + ")");
+        if (const std::string d = runDifference(ref_, r); !d.empty()) off("the run that made the checkpoints did not repeat the baseline (" + d + ")");
         else if (r.capturedTicks.empty()) off("the game could not make a checkpoint in the silent replay (display-frame stepping, Practice Mode switched off for the replay, or no checkpoint support)");
         else {
-            captured_ = r.capturedTicks;
-            std::sort(captured_.rbegin(), captured_.rend());
-            start_ = captured_.front();
-            phase_ = Phase::Verify;
+            std::sort(r.capturedTicks.begin(), r.capturedTicks.end());
+            for (int t : r.capturedTicks) snaps_.push_back({t, Check::Untested});
+            phase_ = Phase::Active;
         }
         return pending;
     }
 
-    if (phase_ == Phase::Verify) {
-        TrialRequest own = wholeRun();
-        start_ = captured_[candidate_];
-        own.startTick = start_;
-        if (!prepId_) prepId_ = kOwnId | ++ids_;
-        own.id = prepId_;
-        TrialReport r = inner_.runTrial(own);
-        if (r.pending) return pending;
-        prepId_ = 0;
-        std::string d;
-        if (r.end == Termination::Invalid) d = r.invalidWhy.empty() ? std::string("the run could not be used") : r.invalidWhy;
-        else {
-            splice(r, own);
-            d = runDifference(ref_, r);
-        }
-        if (d.empty()) phase_ = Phase::Active;
-        else if (++candidate_ >= captured_.size()) off("a run from the checkpoint is not equal to the run from 0% (" + d + ")");
-        return pending;
-    }
-
-    if (job_.outer != rq.id) {
-        if (!eligible(rq)) return inner_.runTrial(rq);
+    if (!job_.live || job_.outer != rq.id) {
         job_ = {};
+        job_.live = true;
         job_.outer = rq.id;
+        job_.snap = choose(rq);
         job_.fastId = kOwnId | ++ids_;
         job_.fullId = kOwnId | ++ids_;
     }
+    if (job_.snap < 0) {
+        TrialReport r = inner_.runTrial(rq);
+        if (!r.pending) job_.live = false;
+        return r;
+    }
+    const size_t k = size_t(job_.snap);
+    const int start = snaps_[k].tick;
+
+    if (snaps_[k].check == Check::Untested) {
+        TrialRequest own = wholeRun();
+        own.startTick = start;
+        if (!prepId_) prepId_ = kOwnId | ++ids_;
+        own.id = prepId_;
+        TrialReport r = inner_.runTrial(own);
+        if (r.pending) return pending;
+        prepId_ = 0;
+        verify(k, r);
+        job_.live = false;                        // choose again: this one passed, or an earlier one is taken
+        return pending;
+    }
+
     const bool changed = firstDifferentTick(refInputs_, *rq.inputs) != INT_MAX;
     const bool check = checksLeft_ > 0 && changed;
 
     if (!job_.checking) {
         TrialRequest own = rq;
         own.id = job_.fastId;
-        own.startTick = start_;
+        own.startTick = start;
         own.prefixSafeUntilTick = 0;
         own.prefixRoute = nullptr;
         own.wantEndState = check;
         TrialReport r = inner_.runTrial(own);
         if (r.pending) return pending;
         const bool unusable = r.end == Termination::Invalid;
-        if (!unusable) splice(r, rq);
-        if (!unusable && !check) { used_++; job_ = {}; return r; }
+        if (!unusable) splice(r, rq, start);
+        if (!unusable && !check) { used_++; lastStart_ = start; job_.live = false; return r; }
         job_.fast = std::move(r);
         job_.checking = true;
         return pending;
@@ -193,12 +243,15 @@ TrialReport CheckpointSimulator::runTrial(const TrialRequest& rq) {
     own.wantEndState = true;
     TrialReport full = inner_.runTrial(own);
     if (full.pending) return pending;
-    if (full.end != Termination::Invalid && job_.fast.end != Termination::Invalid) {
+    if (check && full.end != Termination::Invalid && job_.fast.end != Termination::Invalid) {
         checksLeft_--;
-        if (sameOutcome(full, job_.fast)) used_++;
-        else off("a changed run from the checkpoint ended differently from the same run from 0%");
+        if (sameOutcome(full, job_.fast)) { used_++; lastStart_ = start; }
+        else {
+            suspect_ = used_ > 0;
+            off("a changed run from the checkpoint at tick " + std::to_string(start) + " ended differently from the same run from 0%");
+        }
     }
-    job_ = {};
+    job_.live = false;
     return full;
 }
 

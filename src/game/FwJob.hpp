@@ -30,10 +30,10 @@ FwSettings readFwSettings();
 // v0.4.17, setting "use-practice-mode": where this analysis starts. Read from the game BEFORE the analysis takes it over.
 struct PracticeStart {
     bool wanted = false;      // the setting is on
-    bool active = false;      // ... and there is a checkpoint to start from
+    bool active = false;      // ... and the person placed a checkpoint: only the clicks from there on are measured
     int tick = -1;            // the tick of the latest checkpoint
     float x = 0.f;            // and where player 1 was then (0 = not readable)
-    std::string why;          // wanted && !active: why the analysis starts at 0%
+    std::string why;          // wanted && !active: why there is no checkpoint of the person's
 };
 PracticeStart readPracticeStart(PlayLayer* pl);
 
@@ -99,6 +99,7 @@ private:
     void runProbeStep();   // v0.4.4
     std::unique_ptr<gdfwr::fw::Engine> makeEngine();   // v0.4.9: the engine of this job (also the second one, when the baseline is tried again in display frames)
     void planFrames();                                 // v0.4.9: the frame shape of the last real playback, for the silent replay
+    bool retryWithoutPractice();                       // Use Practice Mode: true = the baseline failed in Practice Mode and a new engine tries without it
     bool retryWithFrames();                            // v0.4.9: true = the baseline did not equal the real playback and a new engine now tries it in display frames
     void hideWorld();      // v0.4.7: stop drawing the level objects while the analysis runs (the simulation does not need them drawn)
     void showWorld();      // ... and draw them again; safe to call any number of times
@@ -111,7 +112,8 @@ private:
     std::unique_ptr<GameLock> m_lock;                 // before everything that uses the game: destroyed after it
     std::unique_ptr<RealEngineSimulator> m_sim;
     std::vector<int> m_captureTicks;                  // v0.4.17
-    std::unique_ptr<gdfwr::fw::CheckpointSimulator> m_tier;   // v0.4.17: null unless the analysis starts from a checkpoint
+    std::unique_ptr<gdfwr::fw::CheckpointSimulator> m_tier;   // v0.4.17: null unless Use Practice Mode is on
+    bool m_practiceDropped = false;                   // the baseline failed in Practice Mode: this analysis runs without checkpoints
     std::vector<gdfwr::Action> m_actions;
     uint64_t m_macroHash = 0;
     std::unique_ptr<gdfwr::fw::Engine> m_engine;

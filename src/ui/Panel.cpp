@@ -582,7 +582,7 @@ protected:
             case tPractice: {   // v0.4.17
                 const bool on = !Mod::get()->getSettingValue<bool>("use-practice-mode");
                 Mod::get()->setSettingValue<bool>("use-practice-mode", on);
-                if (on) G::notify("Analyze now starts at your latest Practice Mode checkpoint. Place it AFTER your Replay (Replay removes checkpoints).", false);
+                if (on) G::notify("Analyze now places checkpoints by itself, so trials start shortly before each click. A Practice Mode checkpoint of yours (placed after Replay) limits it to the clicks after it.", false);
                 break;
             }
             case tSave: doSave(false); break;

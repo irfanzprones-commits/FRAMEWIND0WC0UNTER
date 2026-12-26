@@ -251,6 +251,7 @@ struct State {
     SilentCfg cfgBase;
     bool warmupBad = false;                // v0.4.4: a warm-up call of the last restartForSim took a physics step (the set-up is not what it says)
     bool practiceWas = false;
+    bool practiceForced = false;           // Use Practice Mode: the silent replay is in Practice Mode (checkpoints need it), whatever SilentCfg::practiceOff says
     long actionTicks = 0;                  // ticks after which the action manager was advanced (diagnostics / tests)
     double actionTime = 0;                 // v0.4.12: seconds the silent replay has added to the action manager since the last restart
     // v0.4.12: the display frames of the real playback for the frame-clock set-ups (SilentCfg::frameClock): the dt of each frame and the frame of each group of ticks. Copied from

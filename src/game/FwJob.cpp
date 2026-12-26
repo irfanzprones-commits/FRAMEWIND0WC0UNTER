@@ -66,7 +66,7 @@ PracticeStart readPracticeStart(PlayLayer* pl) {
     PracticeStart p;
     p.wanted = Mod::get()->getSettingValue<bool>("use-practice-mode");
     if (!p.wanted || !pl) return p;
-    if (!pl->m_isPracticeMode) { p.why = "Practice Mode is off"; return p; }
+    if (!pl->m_isPracticeMode) { p.why = "Practice Mode is off"; return p; }   // no checkpoint of the person's: every click is measured
     auto* list = pl->m_checkpointArray;
     if (!list || list->count() == 0) { p.why = "no checkpoint is placed"; return p; }
     auto* cp = static_cast<CheckpointObject*>(list->lastObject());
@@ -98,7 +98,8 @@ void CheckpointShelf::putBack() {
 
 FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings settings) : m_pl(pl), m_file(std::move(file)), m_set(std::move(settings)) {
     m_practice = readPracticeStart(pl);               // v0.4.17: before anything touches the checkpoints
-    if (m_practice.active) m_shelf.take(pl);
+    // Use Practice Mode: the silent replay runs in Practice Mode whatever "silent-practice-off" says (without it the game has no checkpoints to load)
+    if (m_practice.wanted) { m_shelf.take(pl); State::get().practiceForced = true; }
     m_lock = std::make_unique<GameLock>(pl);          // also closes the pause menu: a paused game does not run
     if (m_set.hideWorld) hideWorld();
     m_sim = std::make_unique<RealEngineSimulator>(pl);
@@ -114,7 +115,7 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
         for (size_t i = 0; i < m_actions.size(); i++) if ((m_actions[i].player & 1) == p) last = int(i);
         if (last >= 0 && !m_actions[size_t(last)].press && m_actions[size_t(last)].synthetic) opt.skipSeqs.insert(m_actions[size_t(last)].seq);
     }
-    // v0.4.17 (Use Practice Mode): only the clicks from the checkpoint on are measured, and the runs may start there (analysis/PracticeStart.hpp)
+    // v0.4.17 (Use Practice Mode): with a checkpoint of the person's only the clicks from there on are measured
     if (m_practice.active) {
         size_t first = gdfwr::fw::firstInputAtOrAfter(inputs, m_practice.tick);
         while (first < inputs.size() && opt.skipSeqs.count(inputs[first].seq)) first++;
@@ -123,9 +124,10 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
             m_practice.why = "the macro has no click after the checkpoint";
         } else {
             opt.firstInput = int(first);
-            m_captureTicks = gdfwr::fw::practiceCaptureTicks(inputs, m_practice.tick, opt.search.scanRange + 2);
         }
     }
+    // ... and in every case the trials may start from automatic checkpoints shortly before the clicks (analysis/PracticeStart.hpp)
+    if (m_practice.wanted) m_captureTicks = gdfwr::fw::practiceSnapshotTicks(inputs, size_t(opt.firstInput), opt.search.scanRange + 2);
     // what is known about the original run: the tick at which the recorded run completed the level (a bound), and - the strongest evidence - the real playback
     if (m_file.header.origin == gdfwr::Origin::Recorded && m_file.level.endTick > 0) opt.baseline.recordedEndTick = m_file.level.endTick;
     // A replay that never reaches the end of the level must not run for ever: the recorded run completed at recordedEndTick (the replay ends no later, plus a
@@ -159,7 +161,8 @@ FwAnalysisJob::FwAnalysisJob(PlayLayer* pl, gdfwr::GdfwrFile file, FwSettings se
 std::unique_ptr<gdfwr::fw::Engine> FwAnalysisJob::makeEngine() {
     m_engine.reset();   // it may refer to the simulator that is replaced below
     gdfwr::fw::ISimulator* sim = m_sim.get();
-    if (m_practice.active) {
+    m_tier.reset();
+    if (m_practice.wanted && !m_practiceDropped) {
         m_tier = std::make_unique<gdfwr::fw::CheckpointSimulator>(*m_sim, m_captureTicks);
         sim = m_tier.get();
     }
@@ -199,6 +202,23 @@ void FwAnalysisJob::planFrames() {
 // this game adapter reports such a replay as BASELINE_INVALID instead, so for it that case is NOT retried: only the first two codes happen here.)
 static bool leftThePathOfTheRealPlayback(std::string const& code) {
     return code == "BASELINE_ORIGINAL_MISMATCH" || code == "BASELINE_DIED" || code == "BASELINE_NO_END";
+}
+
+bool FwAnalysisJob::retryWithoutPractice() {
+    auto& S = State::get();
+    if (!S.practiceForced || m_cancelled || !m_engine || !m_engine->baselineFailure()) return false;
+    if (S.practiceWas && !S.cfg.practiceOff) return false;   // it would be in Practice Mode without the option as well: nothing to change
+    log::info("GDFWR: the baseline did not pass with Practice Mode on ({}). Trying again without it and without checkpoints.", m_engine->baselineFailure()->code);
+    S.practiceForced = false;
+    m_practiceDropped = true;
+    applySilentPractice(m_pl);
+    m_engine.reset();                 // they refer to the simulator, which is made new: its start-up check ran in Practice Mode
+    m_tier.reset();
+    m_sim = std::make_unique<RealEngineSimulator>(m_pl);
+    m_framesTried = false;
+    planFrames();
+    m_engine = makeEngine();
+    return true;
 }
 
 bool FwAnalysisJob::retryWithFrames() {
@@ -245,6 +265,7 @@ bool FwAnalysisJob::pump(double budgetMs) {
     m_sim->setSliceDeadline(until);                   // a run that has used up this frame answers `pending` and goes on in the next one
     for (;;) {
         if (!m_engine->step()) {
+            if (retryWithoutPractice()) { m_sim->setSliceDeadline(until); if (nowMs() >= until) break; continue; }   // the new simulator has no time limit of its own yet
             if (retryWithFrames()) { if (nowMs() >= until) break; continue; }   // v0.4.9
             finalize();
             return true;
@@ -277,22 +298,35 @@ int FwAnalysisJob::measuredInRange() const {
 
 std::string FwAnalysisJob::practiceNotice() const {
     if (!m_practice.wanted) return {};
-    if (!m_practice.active) return "Use Practice Mode: " + m_practice.why + ", so this analysis starts at 0%.";
+    if (!m_practice.active) return "Use Practice Mode: placing checkpoints automatically, so trials start shortly before each click.";
     return "Use Practice Mode: measuring the clicks from your checkpoint (tick " + std::to_string(m_practice.tick) + ") on.";
 }
 
 std::vector<std::string> FwAnalysisJob::practiceLines(int endTick) const {
     std::vector<std::string> out;
     if (!m_practice.wanted) return out;
-    if (!m_practice.active) { out.push_back("Use Practice Mode was on, but " + m_practice.why + ": analyzed from 0%."); return out; }
-    char b[240];
-    std::snprintf(b, sizeof b, "Practice start: the checkpoint is at tick %d (%.1f%% of the run). Clicks before it were not measured by this run.", m_practice.tick,
-                  endTick > 0 ? 100.0 * double(m_practice.tick) / double(endTick) : 0.0);
-    out.push_back(b);
-    if (m_tier && m_tier->active())
-        out.push_back("Trials started from tick " + std::to_string(m_tier->startTick()) + ", after a run from there was checked tick for tick against the run from 0%.");
-    else if (m_tier && !m_tier->whyOff().empty())
-        out.push_back(std::string(m_tier->everUsed() ? "Trials went back to starting at 0% partway: " : "Every trial still started at 0% (no time saved on the earlier part): ") + m_tier->whyOff() + ".");
+    if (m_practice.active) {
+        char b[240];
+        std::snprintf(b, sizeof b, "Practice start: your checkpoint is at tick %d (%.1f%% of the run). Clicks before it were not measured by this run.", m_practice.tick,
+                      endTick > 0 ? 100.0 * double(m_practice.tick) / double(endTick) : 0.0);
+        out.push_back(b);
+    }
+    if (m_practiceDropped) {
+        out.push_back("Use Practice Mode: the baseline did not pass with Practice Mode on, so every trial started at 0%.");
+        return out;
+    }
+    if (!m_tier) return out;
+    if (m_tier->everUsed())
+        out.push_back("Automatic checkpoints: " + std::to_string(m_tier->snapshotsMade()) + " placed, " + std::to_string(m_tier->snapshotsPassed()) +
+                      " passed the tick-for-tick check, " + std::to_string(m_tier->snapshotsFailed()) + " failed it. " +
+                      std::to_string(m_tier->runsFromCheckpoint()) + " runs started from a checkpoint instead of 0%.");
+    const std::string why = !m_tier->whyOff().empty() ? m_tier->whyOff() : m_tier->firstFailure();
+    if (!m_tier->everUsed())
+        out.push_back("Use Practice Mode: every trial still started at 0% (" + (why.empty() ? std::string("no click is late enough to start from a checkpoint") : why) + ").");
+    else if (!m_tier->whyOff().empty())
+        out.push_back("Trials went back to starting at 0% partway: " + why + ".");
+    if (m_tier->suspect())
+        out.push_back("WARNING: runs from a checkpoint had already been used when that difference was found. Analyze again with Use Practice Mode off to confirm the windows.");
     return out;
 }
 
@@ -314,7 +348,7 @@ std::string FwAnalysisJob::statusText() const {
     char b[200];
     std::snprintf(b, sizeof b, "\n%llu runs of the game, %.1f million ticks simulated", (unsigned long long)p.trials, double(p.ticksSimulated) / 1e6);
     std::string t = p.text + b;
-    if (m_tier && m_tier->active()) t += "\nruns start at tick " + std::to_string(m_tier->startTick()) + " (your checkpoint)";
+    if (m_tier && m_tier->active() && m_tier->lastStartTick() >= 0) t += "\nlast run started from the checkpoint at tick " + std::to_string(m_tier->lastStartTick());
     if (p.phase == gdfwr::fw::Phase::Search) {
         auto const& r = m_engine->result();
         std::snprintf(b, sizeof b, "\nexact %d   at least %d   dead %d   unknown %d   unstable %d", r.count(gdfwr::fw::Status::Exact), r.count(gdfwr::fw::Status::AtLeast),
@@ -330,6 +364,7 @@ std::string FwAnalysisJob::statusText() const {
 void FwAnalysisJob::runProbeStep() {
     if (m_cancelled || !Mod::get()->getSettingValue<bool>("probe-enabled")) return;
     if (!m_sim || !m_sim->probe().moved || m_sim->probe().died || m_inputs.empty()) return;   // the silent game did not even run: there is nothing to compare
+    if (State::get().practiceForced) { State::get().practiceForced = false; applySilentPractice(m_pl); }   // the probe's set-ups choose Practice Mode themselves
     m_sim->setSliceDeadline(0.0);
     auto& S = State::get();
     // v0.4.10: the baseline was refused because the silent replay left the path of a real playback that finished the level: the probe then compares the macro with that playback in
@@ -406,7 +441,7 @@ void FwAnalysisJob::finalize() {
         m_message = "Save point: every window is measured; the grid test was stopped: " + res.grid.note + ". Press Analyze again to run it (the windows are measured again first).";
     }
     if (m_tier && m_tier->everUsed() && m_code == "DESYNC_DURING_ANALYSIS")
-        m_message += " This analysis started runs from your checkpoint: turn \"Use Practice Mode\" off and analyze again.";
+        m_message += " This analysis started runs from checkpoints: turn \"Use Practice Mode\" off and analyze again.";
     buildFile();
 }
 

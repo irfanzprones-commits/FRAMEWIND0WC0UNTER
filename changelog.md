@@ -1,12 +1,14 @@
 # 0.4.17 - Use Practice Mode: Analyze can start from your checkpoint
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
 - **New setting and panel button "Use Practice Mode", off by default.** Off: Analyze works as in 0.4.16.
-- **On**, in Practice Mode with a checkpoint: only the clicks at or after the latest checkpoint are measured, and the trials start from a snapshot shortly before it instead of from 0%.
-- **The checkpoint says where to start.** The physics state is snapshotted from the macro's own run (not from your hand-played attempt) with the game's checkpoint, and is used only after a run from it equals the run from 0% tick for tick. The first changed trials are also run both ways. When any of that fails, the trials start at 0% and the result says why.
-- **Still from 0%.** The baseline, the comparison with the real playback, and any trial that moves a click to before the snapshot. Ticks and percentages are those of the whole level.
-- **Fallback.** Practice Mode off or no checkpoint: the whole level from 0%.
-- Your checkpoints are set aside during the analysis and put back afterwards. Windows before the checkpoint from an earlier result of the same measurement are kept.
-- Place the checkpoint AFTER the Replay: Replay removes checkpoints.
+- **On**: Analyze places checkpoints by itself, one shortly before each click (at most about 100, at least 0.5 s apart), and each trial starts from the nearest one before the click it moves instead of from 0%. No checkpoint of yours is needed.
+- **Your checkpoint.** In Practice Mode with a checkpoint placed, only the clicks at or after it are measured.
+- **Checked before use.** The snapshots are taken from the macro's own run. Each is used only after a run from it to the end equals the run from 0% tick for tick; some changed trials are also run both ways. A checkpoint that fails is skipped, and the trial starts from an earlier one or at 0%.
+- **Practice Mode.** It is switched on for the analysis even with "Silent replay: leave Practice Mode" on (before, that default meant no checkpoint was ever loaded). If the baseline does not pass in Practice Mode, the analysis is repeated without it, from 0%.
+- **Still from 0%.** The baseline, the comparison with the real playback, and clicks in the first second. Ticks and percentages are those of the whole level.
+- **No checkpoints** when the silent replay has to run in display frames.
+- Your checkpoints are set aside during the analysis and put back afterwards. Windows before your checkpoint from an earlier result of the same measurement are kept.
+- Place your checkpoint AFTER the Replay: Replay removes checkpoints.
 
 # 0.4.16 - desync ticks: a tick whose click survives is counted although the later recorded ticks do not
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).

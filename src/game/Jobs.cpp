@@ -61,6 +61,7 @@ void GameLock::release(bool resetLevel) {
     S.cfgBase = SilentCfg{};
     S.probe.adopted = 0;
     S.practiceWas = false;
+    S.practiceForced = false;
     if (!m_wasPaused && PlayLayer::get() == m_pl) CCDirector::get()->getScheduler()->resumeTarget(m_pl);
     if (resetLevel && m_wasGamePaused && PlayLayer::get() == m_pl) m_pl->pauseGame(false);   // the pause menu the user came from
 }
@@ -325,7 +326,7 @@ static void appendSetupLines(gdfwr::TraceReport& rep, std::string const& setup) 
     auto& S = State::get();
     std::vector<std::string> lines;
     lines.push_back("Silent replay set-up: " + setup + "; Practice Mode was " + (S.practiceWas ? "ON" : "off") + " when Analyze began and is " +
-                    (S.practiceWas && !S.cfg.practiceOff ? "ON" : "off") + " in the silent replay (Replay plays with it off).");
+                    (S.practiceForced || (S.practiceWas && !S.cfg.practiceOff) ? "ON" : "off") + " in the silent replay (Replay plays with it off).");
     if (S.trace.any()) {
         auto const& fr = S.trace.foreign;
         if (fr.empty()) {

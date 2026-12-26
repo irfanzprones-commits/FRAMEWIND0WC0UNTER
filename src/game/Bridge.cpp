@@ -819,7 +819,7 @@ bool loadSnapshotForSim(PlayLayer* pl, CheckpointObject* cp, int tick) {
 void applySilentPractice(PlayLayer* pl) {
     if (!pl) return;
     auto& S = State::get();
-    bool wantOn = S.practiceWas && !S.cfg.practiceOff;
+    bool wantOn = S.practiceForced || (S.practiceWas && !S.cfg.practiceOff);
     if (pl->m_isPracticeMode != wantOn) pl->togglePracticeMode(wantOn);
 }
 
@@ -881,7 +881,7 @@ std::string describeSetup() {
     std::string t = std::string(S.stepMode == StepMode::Update ? "update() stepping" : "processCommands() stepping") + (S.stepKick ? " + start kick" : "");
     for (int i : {0, 1, 2, 3, 5}) {
         if (i == 1 && S.frameMode && S.cfg.frameClock != 0) continue;   // v0.4.13: in display frames the recorded frame times move the clock (said below), not the per-tick knob
-        t += "; " + describeKnob(i, knobValue(S.cfg, i));
+        t += "; " + describeKnob(i, i == 0 && S.practiceForced ? false : knobValue(S.cfg, i));   // knob 0 is "Practice Mode off"
     }
     if (auto p = describeProbeKnobs(S.cfg, nullptr); !p.empty()) t += "; " + p;   // v0.4.4: only when a set-up of the probe is in use (an adopted one)
     if (S.frameMode) {   // v0.4.9
