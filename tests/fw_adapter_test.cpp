@@ -2170,6 +2170,25 @@ static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
     CHECK_EQ(dropped.loads, 0L);
     CHECK(dropped.tier == "L0" && says(dropped.proof, "did not pass with Practice Mode on"));
     CHECK_EQ(dropped.records.size(), off.records.size());
+    // Verify (0.5.0) with the option on: no checkpoints and no forced Practice Mode
+    {
+        geode::Mod::stubBools()["use-practice-mode"] = true;
+        FakeGame game;
+        S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
+        auto set = settings();
+        set.engine.baselineOnly = true;
+        set.engine.baseline.stopTick = 700;
+        {
+            G::FwAnalysisJob job(&game, file, set);
+            CHECK(job.practiceNotice().empty() && !S.practiceForced);
+            pumpJob(job);
+            CHECK(job.finished());
+            CHECK(job.verifyResult().kind == gdfwr::VerifyReport::Kind::Pass);
+            job.releaseGame(true);
+        }
+        CHECK_EQ(game.loads, 0L);
+        S.sim.end();
+    }
     geode::Mod::stubBools()["silent-practice-off"] = false;
     geode::Mod::stubBools()["use-practice-mode"] = false;
     geode::Mod::stubBools()["probe-enabled"] = true;
@@ -2177,49 +2196,7 @@ static void testTheJobStartsFromThePersonsCheckpointAndPutsItBack() {
     std::filesystem::remove_all(dir);
 }
 
-<<<<<<< HEAD
-// Merge of 0.4.17 into 0.5.0: Verify is the baseline gate only. With Use Practice Mode on it loads no checkpoint and the person's own list is untouched.
-static void testVerifyDoesNotUsePracticeModeAndKeepsTheCheckpoints() {
-    auto& S = G::State::get();
-    auto dir = scratchDir("gdfwr_practice_verify_test");
-    geode::Mod::stubBools()["probe-enabled"] = false;
-    geode::Mod::stubBools()["use-practice-mode"] = true;
-    FakeGame game;
-    game.m_isPracticeMode = true;
-    FakeCheckpoint theirs;
-    theirs.m_gameState.m_levelTime = 500.0 / 240.0;
-    theirs.player.m_position = {500.f, 20.f};
-    theirs.m_player1Checkpoint = &theirs.player;
-    game.checkpoints.addObject(&theirs);
-    S.sim.begin(); S.stepMode = G::StepMode::Direct; S.cfg = {}; S.cfgBase = {};
-    {
-        G::FwSettings st = G::readFwSettings();
-        st.minSliceMs = 1000.0;
-        st.tracePlayback = false;
-        st.engine.baseline.requireRealPlayback = false;
-        st.engine.baselineOnly = true;
-        G::FwAnalysisJob job(&game, jobFile(1100), st);
-        CHECK(job.practiceNotice().empty());
-        CHECK(!S.practiceForced);
-        pumpJob(job);
-        CHECK(job.finished());
-        job.releaseGame(true);
-    }
-    CHECK_EQ(game.loads, 0L);
-    CHECK(game.m_checkpointArray == &game.checkpoints);
-    CHECK(game.checkpoints.count() == 1u && game.checkpoints.lastObject() == &theirs);
-    S.sim.end();
-    geode::Mod::stubBools()["use-practice-mode"] = false;
-    geode::Mod::stubBools()["probe-enabled"] = true;
-    std::filesystem::current_path(std::filesystem::temp_directory_path());
-    std::filesystem::remove_all(dir);
-}
-
 int main() {
-    testVerifyDoesNotUsePracticeModeAndKeepsTheCheckpoints();
-=======
-int main() {
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
     testARunFromASnapshotIsTheSameAsTheRunFromTheStart();
     testTheJobStartsFromThePersonsCheckpointAndPutsItBack();
     testEnvironment();

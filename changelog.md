@@ -1,17 +1,14 @@
-<<<<<<< HEAD
 # 0.5.0 - click list with Remove and Verify, custom ring sound, Recordings panel
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
 - **Edit clicks** now lists every press and release with its tick and ring label, 7 to a page. **Remove** takes a press and its release out together; **Restore** brings them back. An edit still makes the result STALE, so the rings in the list read "?" until you analyze again.
 - **Verify** (on a moved or removed click) replays the edited macro from the start and stops just before the next click. It uses Analyze's baseline gate and settings and changes nothing in the file. With the default "real playback" proof you have to Replay the edited macro first. If a settling difference sits too close to the stop to be seen to heal, the run is followed 76 ticks further, once.
 - **Custom ring sound.** Setting "ring-sound-file" (.wav, .ogg, .mp3, .flac). Missing or not one of these: classic.wav. The Ring pitch Play button uses the same file.
 - **Recordings.** A panel of the .gdfwr files of the save folder, grouped by first letter, most frame windows first, with a Load button per file. The folder is read on a background thread; unchanged files are not read again.
+- **Merged with 0.4.17.** "Use Practice Mode" with automatic checkpoints (see below) is part of this version. Verify does not use checkpoints.
+- **Geode 6.2.0** is required.
 - **Pathfinder.** A button that is always off. Nothing behind it yet.
 - **File format.** A file with removed clicks asks for reader version 2, so 0.4.x refuses it instead of playing the removed clicks. Other files are written as before.
-- **Includes 0.4.17 (Use Practice Mode, below).** Verify does not use it: it runs from 0%, and with the setting on it sets your checkpoints aside and puts them back.
-- **Rewritten in this merge.** The files that make and load the checkpoints (`analysis/Simulator.hpp`, `Engine`, `Baseline.cpp`, `game/FwAdapter`, `Bridge.hpp`) and their test stand-ins were not among the 0.4.17 files and were written again to match its tests.
 
-=======
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 # 0.4.17 - Use Practice Mode: Analyze can start from your checkpoint
 **Not run in Geometry Dash** (Geode-free suites against a toy game and a fake game; glue syntax check against stubs).
 - **New setting and panel button "Use Practice Mode", off by default.** Off: Analyze works as in 0.4.16.

@@ -75,15 +75,6 @@ public:
     bool reportsKiller = false;
     int sliceTicks = 0;                   // > 0: a run answers `pending` after this many ticks in one call
     // statistics
-<<<<<<< HEAD
-    long long trials = 0, ticks = 0, calls = 0, restores = 0;
-    // v0.4.17: snapshots (TrialRequest::captureTicks / startTick). canSnapshot off = the game makes none; restoreError = how wrong a loaded snapshot is about y
-    bool canSnapshot = true;
-    int restoreError = 0;
-    // tests may tamper with a finished report (nondeterminism, state leaks, ...). `trialIndex` counts trials started so far (1-based).
-    std::function<void(TrialReport&, const TrialRequest&, long long trialIndex)> tamper;
-    std::string refusal;
-=======
     long long trials = 0, ticks = 0, calls = 0;
     // tests may tamper with a finished report (nondeterminism, state leaks, ...). `trialIndex` counts trials started so far (1-based).
     std::function<void(TrialReport&, const TrialRequest&, long long trialIndex)> tamper;
@@ -93,7 +84,6 @@ public:
     bool canSnapshot = true;
     int restoreError = 0;
     long long restores = 0;
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
     EnvironmentInfo environment() override {
         EnvironmentInfo e;
@@ -133,20 +123,6 @@ public:
             act_.id = rq.id;
             trials++;
             act_.trialIndex = trials;
-<<<<<<< HEAD
-            if (rq.startTick > 0) {
-                auto it = snapshots_.find(rq.startTick);
-                if (it == snapshots_.end()) {
-                    act_ = Active{};
-                    TrialReport bad;
-                    bad.end = Termination::Invalid;
-                    bad.invalidWhy = "no snapshot at that tick";
-                    return bad;
-                }
-                restores++;
-                act_.t = rq.startTick;
-                act_.s = it->second;
-=======
             if (!rq.captureTicks.empty()) snaps_.clear();
             if (rq.startTick > 0) {
                 auto it = snaps_.find(rq.startTick);
@@ -155,7 +131,6 @@ public:
                 act_.t = rq.startTick;
                 act_.s = it->second;
                 act_.s.held = false;                       // like the game's checkpoint: a held button is not part of it
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
                 act_.s.y += restoreError;
                 while (act_.next < rq.inputs->size() && (*rq.inputs)[act_.next].tick < rq.startTick) act_.next++;
             } else startRoute(act_.rep.route);
@@ -180,14 +155,7 @@ public:
                 if (h == (*rq.baselineHashes)[size_t(t)]) { if (++A.equal == 1) A.eqStart = t; } else A.equal = 0;
                 if (A.equal >= rq.rejoinTicks) { rep.end = Termination::Rejoined; rep.rejoinStart = A.eqStart; return done(rq); }
             }
-<<<<<<< HEAD
-            if (canSnapshot && std::find(rq.captureTicks.begin(), rq.captureTicks.end(), t) != rq.captureTicks.end()) {
-                snapshots_[t] = A.s;
-                rep.capturedTicks.push_back(t);
-            }
-=======
             if (canSnapshot && std::find(rq.captureTicks.begin(), rq.captureTicks.end(), t) != rq.captureTicks.end()) { snaps_[t] = A.s; rep.capturedTicks.push_back(t); }
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
             apply(in, A.next, t, A.s);
             bool dead = false, end = false;
             step(t, A.s, rep.route, dead, end);
@@ -206,11 +174,7 @@ public:
 private:
     struct Active { bool on = false; uint64_t id = 0; int t = 0; State s; size_t next = 0; int equal = 0, eqStart = -1; long long trialIndex = 0; TrialReport rep; };
     Active act_;
-<<<<<<< HEAD
-    std::map<int, State> snapshots_;
-=======
     std::map<int, State> snaps_;
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
 
     void startRoute(Route& route) const {
         if (!reportsMode || !startModeEvent) return;
@@ -220,11 +184,7 @@ private:
 
     TrialReport done(const TrialRequest& rq) {
         TrialReport r = std::move(act_.rep);
-<<<<<<< HEAD
-        if (rq.wantEndState) r.endState = hashState(r.endTick + 1, act_.s);
-=======
         if (rq.wantEndState) r.endState = hashState(act_.t, act_.s);
->>>>>>> 472abbead152992d02dd4bf3f8c6cf47e6f55820
         long long idx = act_.trialIndex;
         act_ = Active{};
         if (tamper) tamper(r, rq, idx);

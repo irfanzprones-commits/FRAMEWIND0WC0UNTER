@@ -38,4 +38,3 @@ if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
         )
     endif()
 endif()
-
